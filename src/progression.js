@@ -1,0 +1,407 @@
+/**
+ * 金币成长系统：装备升级、消耗道具、外观皮肤、鱼缸摆件、任务成就。
+ * 这里只放数据与纯逻辑，不碰 Canvas，也不读取平台存档，方便单测。
+ *
+ * 设计原则：轻度数值养成，不直接给保底、不秒杀；皮肤纯装饰不加属性；
+ * 所有奖励都来自游戏内行为，没有充值入口。
+ */
+
+const GEAR_COSTS = [40, 90, 180, 340, 600];
+
+/** 装备：四项都是 0~5 级，越往后越贵。 */
+export const GEAR_DEFS = [
+  {
+    id: "rod",
+    name: "鱼竿",
+    desc: "竿身更结实，大鱼不容易把竿拉断",
+    effect: (lv) => `咬钩 +${Math.round(lv * 2.5)}% · 稀有 +${Math.round(lv * 6)}%${lv ? ` · 断竿 -${(lv * 1.2).toFixed(1)}%` : " · 防断竿"}`,
+  },
+  {
+    id: "hook",
+    name: "鱼钩",
+    desc: "钩得更牢，鱼挣扎时不容易脱钩",
+    effect: (lv) => `挣扎回拽 -${Math.round(lv * 7)}% · 松手宽限 +${(lv * 0.45).toFixed(1)}秒`,
+  },
+  {
+    id: "line",
+    name: "鱼线",
+    desc: "线材更耐拉，稀有猛鱼不容易把线绷断",
+    effect: (lv) => `收线 +${Math.round(lv * 4.5)}% · 挣扎更稀疏${lv ? ` · 断线 -${(lv * 1.2).toFixed(1)}%` : " · 防断线"}`,
+  },
+  {
+    id: "lure",
+    name: "假饵",
+    desc: "专门吸引稀有大鱼上钩",
+    effect: (lv) => `稀有鱼 +${Math.round(lv * 16)}% · 中型鱼 +${Math.round(lv * 5)}%`,
+  },
+];
+
+/** 一次性道具：只在单局海里生效，用完即消耗。 */
+export const ITEM_DEFS = [
+  { id: "attract", name: "诱鱼剂", cost: 30, desc: "20 秒内鱼群变多、咬钩更快" },
+  { id: "sonar", name: "声呐鱼探", cost: 25, desc: "12 秒标出鱼群里最大的那条" },
+];
+
+/** 外观皮肤：纯装饰，不影响任何数值。 */
+export const SKIN_SETS = {
+  rod: {
+    name: "鱼竿",
+    // length/width 决定水面场景里鱼竿的长短粗细，换款式一眼能看出来。
+    skins: [
+      { id: "classic", name: "原木", cost: 0, color: "#b8793c", accent: "#7a4c22", length: 1, width: 1 },
+      { id: "bamboo", name: "青竹", cost: 90, color: "#7dc46b", accent: "#3f7a38", length: 1.08, width: 0.86 },
+      { id: "coral", name: "珊瑚", cost: 160, color: "#ff8d86", accent: "#c94f63", length: 1.04, width: 1.12 },
+      { id: "abyss", name: "深海", cost: 280, color: "#5b83ef", accent: "#24356f", length: 1.14, width: 0.94 },
+      { id: "gold", name: "鎏金", cost: 460, color: "#ffd15c", accent: "#c88b1a", length: 1.1, width: 1.06 },
+      { id: "star", name: "星河", cost: 680, color: "#b89bff", accent: "#5c3fa8", length: 1.2, width: 0.9 },
+    ],
+  },
+  line: {
+    name: "鱼线",
+    skins: [
+      { id: "classic", name: "透明白", cost: 0, color: "rgba(248,253,255,0.95)", dark: "rgba(18,74,108,0.55)" },
+      { id: "sky", name: "晴空蓝", cost: 100, color: "rgba(140,225,255,0.95)", dark: "rgba(16,88,140,0.55)" },
+      { id: "gold", name: "金丝", cost: 240, color: "rgba(255,222,130,0.98)", dark: "rgba(150,96,18,0.55)" },
+      { id: "star", name: "星紫", cost: 360, color: "rgba(214,178,255,0.98)", dark: "rgba(88,50,150,0.55)" },
+    ],
+  },
+  float: {
+    name: "浮漂",
+    skins: [
+      { id: "classic", name: "银白", cost: 0, color: "#ffffff" },
+      { id: "glow", name: "荧光绿", cost: 140, color: "#a5ff9c" },
+      { id: "pearl", name: "珍珠粉", cost: 220, color: "#ffd3e2" },
+      { id: "star", name: "星光", cost: 320, color: "#fff2a6" },
+    ],
+  },
+  splash: {
+    name: "水花",
+    skins: [
+      { id: "classic", name: "清水", cost: 0, color: "#eafaff" },
+      { id: "coral", name: "珊瑚粉", cost: 160, color: "#ffc3d0" },
+      { id: "aurora", name: "极光", cost: 300, color: "#b9f8e8" },
+    ],
+  },
+};
+
+/** 图鉴边框：同样是金币买来的装饰。 */
+export const DEX_FRAMES = [
+  { id: "classic", name: "海蓝", cost: 0, color: "rgba(255,255,255,0.98)" },
+  { id: "sand", name: "暖沙", cost: 150, color: "#fff1d2" },
+  { id: "jade", name: "碧玉", cost: 280, color: "#d9f6e8" },
+  { id: "star", name: "星夜", cost: 420, color: "#e2e0ff" },
+];
+
+/** 鱼缸摆件与背景：钓到的鱼会放进缸里展示。 */
+export const DECOR_DEFS = [
+  { id: "kelp", name: "海藻", cost: 60, color: "#4fbf86" },
+  { id: "shell", name: "贝壳堆", cost: 70, color: "#ffd2b0" },
+  { id: "coral", name: "珊瑚丛", cost: 80, color: "#ff8d86" },
+  { id: "rock", name: "海底岩石", cost: 90, color: "#7d93a8" },
+  { id: "lamp", name: "珍珠灯", cost: 150, color: "#fff0ae" },
+  { id: "wreck", name: "小沉船", cost: 180, color: "#a5794f" },
+];
+
+export const TANK_BGS = [
+  { id: "sand", name: "浅海沙地", cost: 0, top: "#8fd8ff", bottom: "#e9d6a8" },
+  { id: "coral", name: "珊瑚海", cost: 120, top: "#63c8e8", bottom: "#f3b79c" },
+  { id: "deep", name: "深海夜", cost: 220, top: "#1d3f6e", bottom: "#123052" },
+];
+
+/** 每日任务：按本地日期刷新。 */
+export const DAILY_DEFS = [
+  { id: "catch3", name: "今日钓获 3 条", target: 3, coins: 30 },
+  { id: "new1", name: "今日解锁 1 种新生物", target: 1, coins: 40 },
+  { id: "goal1", name: "今日通关 1 次", target: 1, coins: 50 },
+];
+
+/** 成就：一次性奖励。 */
+export const ACHIEVEMENT_DEFS = [
+  { id: "catch20", name: "累计钓获 20 条", target: 20, coins: 120 },
+  { id: "dex10", name: "解锁 10 种生物", target: 10, coins: 180 },
+  { id: "deepsea", name: "抵达暮光深海", target: 41, coins: 220 },
+  { id: "rich", name: "累计赚取 2000 金币", target: 2000, coins: 300 },
+];
+
+const clampInt = (value, min, max) => Math.max(min, Math.min(max, Math.floor(Number(value) || 0)));
+
+export function today() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 新存档里成长相关的默认值。 */
+export function emptyProgress() {
+  const equipped = {};
+  const owned = {};
+  for (const key of Object.keys(SKIN_SETS)) {
+    equipped[key] = SKIN_SETS[key].skins[0].id;
+    owned[key] = [SKIN_SETS[key].skins[0].id];
+  }
+  return {
+    gear: { rod: 0, hook: 0, line: 0, lure: 0 },
+    items: { attract: 0, sonar: 0 },
+    skins: { owned, equipped },
+    dexFrame: "classic",
+    dexOwned: ["classic"],
+    waterView: "under",
+    tank: { decor: [], bgs: ["sand"], bg: "sand" },
+    tasks: { date: today(), daily: {}, claimed: {} },
+    stats: { totalCaught: 0, totalEarned: 0, maxLevel: 1 },
+  };
+}
+
+/** 兼容旧存档：缺字段补默认，脏数据夹紧到合法范围。 */
+export function mergeProgress(save, raw) {
+  const out = { ...save, ...emptyProgress() };
+  const src = raw && typeof raw === "object" ? raw : {};
+  const gear = src.gear && typeof src.gear === "object" ? src.gear : {};
+  for (const def of GEAR_DEFS) out.gear[def.id] = clampInt(gear[def.id], 0, GEAR_COSTS.length);
+  const items = src.items && typeof src.items === "object" ? src.items : {};
+  for (const def of ITEM_DEFS) out.items[def.id] = clampInt(items[def.id], 0, 999);
+
+  const skinSrc = src.skins && typeof src.skins === "object" ? src.skins : {};
+  const ownedSrc = skinSrc.owned && typeof skinSrc.owned === "object" ? skinSrc.owned : {};
+  const equipSrc = skinSrc.equipped && typeof skinSrc.equipped === "object" ? skinSrc.equipped : {};
+  for (const key of Object.keys(SKIN_SETS)) {
+    const free = SKIN_SETS[key].skins[0].id;
+    const valid = new Set(SKIN_SETS[key].skins.map((skin) => skin.id));
+    const list = Array.isArray(ownedSrc[key]) ? ownedSrc[key].filter((id) => valid.has(id)) : [];
+    out.skins.owned[key] = [...new Set([free, ...list])];
+    out.skins.equipped[key] = valid.has(equipSrc[key]) && out.skins.owned[key].includes(equipSrc[key])
+      ? equipSrc[key]
+      : free;
+  }
+
+  const frameValid = new Set(DEX_FRAMES.map((f) => f.id));
+  out.dexOwned = Array.isArray(src.dexOwned)
+    ? [...new Set(["classic", ...src.dexOwned.filter((id) => frameValid.has(id))])]
+    : ["classic"];
+  out.dexFrame = frameValid.has(src.dexFrame) && out.dexOwned.includes(src.dexFrame) ? src.dexFrame : "classic";
+
+  out.waterView = src.waterView === "above" ? "above" : "under";
+
+  const tankSrc = src.tank && typeof src.tank === "object" ? src.tank : {};
+  const decorValid = new Set(DECOR_DEFS.map((d) => d.id));
+  out.tank.decor = Array.isArray(tankSrc.decor)
+    ? [...new Set(tankSrc.decor.filter((id) => decorValid.has(id)))]
+    : [];
+  const bgValid = new Set(TANK_BGS.map((b) => b.id));
+  out.tank.bgs = Array.isArray(tankSrc.bgs)
+    ? [...new Set(["sand", ...tankSrc.bgs.filter((id) => bgValid.has(id))])]
+    : ["sand"];
+  out.tank.bg = bgValid.has(tankSrc.bg) && out.tank.bgs.includes(tankSrc.bg) ? tankSrc.bg : "sand";
+
+  const taskSrc = src.tasks && typeof src.tasks === "object" ? src.tasks : {};
+  out.tasks.date = taskSrc.date === today() ? taskSrc.date : today();
+  out.tasks.daily = out.tasks.date === taskSrc.date && taskSrc.daily && typeof taskSrc.daily === "object"
+    ? { ...taskSrc.daily }
+    : {};
+  out.tasks.claimed = out.tasks.date === taskSrc.date && taskSrc.claimed && typeof taskSrc.claimed === "object"
+    ? { ...taskSrc.claimed }
+    : {};
+
+  const statSrc = src.stats && typeof src.stats === "object" ? src.stats : {};
+  out.stats.totalCaught = clampInt(statSrc.totalCaught, 0, 1e9);
+  out.stats.totalEarned = clampInt(statSrc.totalEarned, 0, 1e9);
+  out.stats.maxLevel = clampInt(statSrc.maxLevel, 1, 100);
+  return out;
+}
+
+/** 每次开局前调用：跨天则清空每日任务进度。 */
+export function rollDaily(save) {
+  if (save.tasks.date !== today()) {
+    save.tasks.date = today();
+    save.tasks.daily = {};
+    save.tasks.claimed = {};
+    return true;
+  }
+  return false;
+}
+
+export function gearCost(id, level) {
+  if (!GEAR_DEFS.some((def) => def.id === id)) return null;
+  return GEAR_COSTS[level] ?? null;
+}
+
+export function buyGear(save, id) {
+  const def = GEAR_DEFS.find((item) => item.id === id);
+  if (!def) return { ok: false, msg: "没有这件装备" };
+  const level = save.gear[id] || 0;
+  const cost = gearCost(id, level);
+  if (cost == null) return { ok: false, msg: "已经升到满级" };
+  if (save.coins < cost) return { ok: false, msg: "金币不够" };
+  save.coins -= cost;
+  save.gear[id] = level + 1;
+  return { ok: true, msg: `${def.name} 升到 ${level + 1} 级` };
+}
+
+/**
+ * 装备折算出的游戏内加成。
+ * 都是轻度数值：稀有鱼加权、咬钩率小幅提升、挣扎回拽减少、收线略快。
+ */
+export function gearEffects(save) {
+  const rod = save?.gear?.rod || 0;
+  const hook = save?.gear?.hook || 0;
+  const line = save?.gear?.line || 0;
+  const lure = save?.gear?.lure || 0;
+  return {
+    rareBonus: rod * 0.06 + lure * 0.16,
+    midBonus: lure * 0.05,
+    biteBonus: rod * 0.025,
+    slackBonus: hook * 0.45,
+    dipFactor: 1 - hook * 0.07,
+    rateFactor: 1 + line * 0.045,
+    struggleFactor: 1 + line * 0.04,
+    // 收线出水区：鱼钩/鱼线防滑脱、鱼竿控鱼、鱼饵提升上鱼率。
+    escapeResist: hook * 0.09 + line * 0.06 + rod * 0.05,
+    catchBoost: lure * 0.14 + rod * 0.05,
+  };
+}
+
+export function buyItem(save, id, qty = 1) {
+  const def = ITEM_DEFS.find((item) => item.id === id);
+  if (!def) return { ok: false, msg: "没有这个道具" };
+  const cost = def.cost * qty;
+  if (save.coins < cost) return { ok: false, msg: "金币不够" };
+  save.coins -= cost;
+  save.items[id] = (save.items[id] || 0) + qty;
+  return { ok: true, msg: `买了 ${qty} 个${def.name}` };
+}
+
+export function useItem(save, id) {
+  if (!(save.items[id] > 0)) return { ok: false, msg: "道具用完了，去商店买" };
+  save.items[id] -= 1;
+  return { ok: true, msg: ITEM_DEFS.find((d) => d.id === id)?.name || "道具" };
+}
+
+export function skinById(setId, skinId) {
+  return SKIN_SETS[setId]?.skins.find((skin) => skin.id === skinId) || null;
+}
+
+export function buySkin(save, setId, skinId) {
+  const set = SKIN_SETS[setId];
+  const skin = skinById(setId, skinId);
+  if (!set || !skin) return { ok: false, msg: "没有这款皮肤" };
+  if (save.skins.owned[setId].includes(skinId)) return equipSkin(save, setId, skinId);
+  if (save.coins < skin.cost) return { ok: false, msg: "金币不够" };
+  save.coins -= skin.cost;
+  save.skins.owned[setId].push(skinId);
+  save.skins.equipped[setId] = skinId;
+  return { ok: true, msg: `已换上${skin.name}` };
+}
+
+export function equipSkin(save, setId, skinId) {
+  if (!save.skins.owned[setId]?.includes(skinId)) return { ok: false, msg: "还没拥有这款" };
+  save.skins.equipped[setId] = skinId;
+  return { ok: true, msg: "已更换" };
+}
+
+export function equippedSkin(save, setId) {
+  const set = SKIN_SETS[setId];
+  if (!set) return null;
+  return skinById(setId, save?.skins?.equipped?.[setId]) || set.skins[0];
+}
+
+export function buyFrame(save, id) {
+  const frame = DEX_FRAMES.find((f) => f.id === id);
+  if (!frame) return { ok: false, msg: "没有这款边框" };
+  if (save.dexFrame === id) return { ok: false, msg: "正在使用" };
+  if (save.coins < frame.cost) return { ok: false, msg: "金币不够" };
+  // 边框买下即永久拥有，这里用 dexOwned 记录；旧存档没有就按当前款算已拥有。
+  save.dexOwned = Array.isArray(save.dexOwned) ? save.dexOwned : [save.dexFrame];
+  if (!save.dexOwned.includes(id)) {
+    save.coins -= frame.cost;
+    save.dexOwned.push(id);
+  }
+  save.dexFrame = id;
+  return { ok: true, msg: `已换上${frame.name}边框` };
+}
+
+export function buyDecor(save, id) {
+  const def = DECOR_DEFS.find((d) => d.id === id);
+  if (!def) return { ok: false, msg: "没有这个摆件" };
+  if (save.tank.decor.includes(id)) return { ok: false, msg: "鱼缸里已经有啦" };
+  if (save.coins < def.cost) return { ok: false, msg: "金币不够" };
+  save.coins -= def.cost;
+  save.tank.decor.push(id);
+  return { ok: true, msg: `${def.name} 放进鱼缸了` };
+}
+
+export function buyTankBg(save, id) {
+  const def = TANK_BGS.find((b) => b.id === id);
+  if (!def) return { ok: false, msg: "没有这个背景" };
+  if (!save.tank.bgs.includes(id)) {
+    if (save.coins < def.cost) return { ok: false, msg: "金币不够" };
+    save.coins -= def.cost;
+    save.tank.bgs.push(id);
+  }
+  save.tank.bg = id;
+  return { ok: true, msg: `鱼缸换成${def.name}` };
+}
+
+/** 每日任务与成就的当前值。 */
+export function taskValue(save, def, allFish) {
+  if (def.id === "dex10") return Object.keys(save.caught || {}).filter((id) => (save.caught[id] || 0) > 0).length;
+  if (def.id === "deepsea") return save.stats.maxLevel;
+  if (def.id === "rich") return save.stats.totalEarned;
+  if (def.id === "catch20") return save.stats.totalCaught;
+  if (save.tasks.date !== today()) return 0;
+  if (def.id === "new1") {
+    // 当日新解锁数靠 daily.new1 记录，在 recordCatch 里累加。
+    return clampInt(save.tasks.daily[def.id], 0, 999);
+  }
+  return clampInt(save.tasks.daily[def.id], 0, 999);
+}
+
+export function bumpDaily(save, id, amount = 1) {
+  if (save.tasks.date !== today()) rollDaily(save);
+  save.tasks.daily[id] = (save.tasks.daily[id] || 0) + amount;
+}
+
+/** 钓到一条鱼时统一记账：总览统计 + 每日任务进度。 */
+export function recordCatch(save, fish, first, coinsEarned) {
+  rollDaily(save);
+  save.stats.totalCaught += 1;
+  save.stats.totalEarned += coinsEarned;
+  bumpDaily(save, "catch3", 1);
+  if (first) bumpDaily(save, "new1", 1);
+}
+
+export function recordClear(save, level) {
+  rollDaily(save);
+  bumpDaily(save, "goal1", 1);
+  save.stats.maxLevel = Math.max(save.stats.maxLevel, level);
+}
+
+/** 当前可领取的奖励列表（每日 + 成就）。 */
+export function claimable(save, allFish = []) {
+  const out = [];
+  for (const def of DAILY_DEFS) {
+    if (save.tasks.claimed[def.id]) continue;
+    if (taskValue(save, def, allFish) >= def.target) {
+      out.push({ key: def.id, name: def.name, coins: def.coins, kind: "daily" });
+    }
+  }
+  for (const def of ACHIEVEMENT_DEFS) {
+    if (save.tasks.claimed[def.id]) continue;
+    if (taskValue(save, def, allFish) >= def.target) {
+      out.push({ key: def.id, name: def.name, coins: def.coins, kind: "achievement" });
+    }
+  }
+  return out;
+}
+
+export function claimReward(save, key, allFish = []) {
+  const reward = claimable(save, allFish).find((item) => item.key === key);
+  if (!reward) return { ok: false, msg: "还不能领取" };
+  save.tasks.claimed[key] = true;
+  save.coins += reward.coins;
+  return { ok: true, msg: `领取 +${reward.coins} 金币`, coins: reward.coins };
+}
+
+/** 图鉴里已解锁的鱼，用于鱼缸展示。 */
+export function unlockedFish(save, allFish) {
+  return allFish.filter((fish) => (save.caught?.[fish.id] || 0) > 0);
+}

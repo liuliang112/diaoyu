@@ -1,0 +1,10 @@
+library/
+temp/
+local/
+build/
+profiles/
+native/
+.cocos-dashboard/
+node_modules/
+dist/
+dist-wechat/
