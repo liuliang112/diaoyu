@@ -7,8 +7,8 @@
  * 3. 声呐标记大鱼并提高稀有权重；诱鱼剂通过晶莹诱鱼粉吸引稀有及以上的鱼，并加快咬钩、增加鱼量；
  * 4. 所有数字都能在商店「概率」页看到，避免玩家靠猜。
  */
-import { BODY_SIZES, TIER_RANK, effectiveWeight, fishForSea, isHighWeight, levelDef } from "./config.js";
-import { gearEffects } from "./progression.js";
+import { BODY_SIZES, TIER_RANK, effectiveWeight, fishForSea, levelDef } from "./config.js";
+import { GEAR_MAX_LEVEL, gearEffects } from "./progression.js";
 import { tugProfile } from "./tug.js";
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -72,8 +72,8 @@ export function snapOdds(fish, save = {}) {
   const bodyIndex = Math.max(0, sizeKeys.indexOf(fish?.bodySize));
   const bodyLoad = bodyIndex / Math.max(1, sizeKeys.length - 1);
   const rareLoad = tierRank / 4;
-  const rodLevel = clamp(Math.floor(Number(save?.gear?.rod) || 0), 0, 5);
-  const lineLevel = clamp(Math.floor(Number(save?.gear?.line) || 0), 0, 5);
+  const rodLevel = clamp(Math.floor(Number(save?.gear?.rod) || 0), 0, GEAR_MAX_LEVEL);
+  const lineLevel = clamp(Math.floor(Number(save?.gear?.line) || 0), 0, GEAR_MAX_LEVEL);
   const isThreat = tierRank >= 2 || bodyIndex >= 4;
   if (!isThreat) {
     return { chance: 0, part: "line", partName: "鱼线", rodLevel, lineLevel };
@@ -120,7 +120,9 @@ export function speciesOdds(save, levelId, items = {}) {
   const effects = speciesEffects(save, items);
   const list = fishForSea(def.sea).map((fish) => {
     let weight = effectiveWeight(fish, def.progress);
-    if (isHighWeight(fish.tier)) weight *= 1 + effects.rareBonus;
+    if (fish.tier === "rare") weight *= 1 + effects.rareBonus;
+    else if (fish.tier === "legend") weight *= 1 + effects.rareBonus + (effects.legendBonus || 0);
+    else if (fish.tier === "myth") weight *= 1 + effects.rareBonus + (effects.mythBonus || 0);
     else if (fish.tier === "mid") weight *= 1 + effects.midBonus;
     return { fish, weight };
   });

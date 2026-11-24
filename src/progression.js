@@ -6,33 +6,51 @@
  * 所有奖励都来自游戏内行为，没有充值入口。
  */
 
-const GEAR_COSTS = [40, 90, 180, 340, 600];
+const GEAR_COSTS = [40, 90, 180, 340, 600, 900, 1300, 1800, 2500, 3400];
 
-/** 装备：四项都是 0~5 级，越往后越贵。 */
+export const GEAR_MAX_LEVEL = GEAR_COSTS.length;
+
+// 前五级保持原有收益，之后每级只小幅成长：把成长线拉长，但不把数值拉爆。
+function gearRamp(level, rate, softLevel = 5, softRate = rate * 0.2) {
+  const lv = Math.max(0, Math.min(GEAR_MAX_LEVEL, Math.floor(Number(level) || 0)));
+  if (lv <= softLevel) return lv * rate;
+  return softLevel * rate + (lv - softLevel) * softRate;
+}
+
+/** 装备：四项都是 0~10 级，越往后越贵。 */
 export const GEAR_DEFS = [
   {
     id: "rod",
     name: "鱼竿",
     desc: "竿身更结实，大鱼不容易把竿拉断",
-    effect: (lv) => `咬钩 +${Math.round(lv * 2.5)}% · 稀有 +${Math.round(lv * 6)}%${lv ? ` · 断竿 -${(lv * 1.2).toFixed(1)}%` : " · 防断竿"}`,
+    effect: (lv) => `咬钩 +${Math.round(gearRamp(lv, 0.025) * 100)}% · 稀有以上 +${Math.round(gearRamp(lv, 0.06) * 100)}%${lv ? ` · 断竿 -${(gearRamp(lv, 0.012, 5, 0.0024) * 100).toFixed(1)}%` : " · 防断竿"}`,
   },
   {
     id: "hook",
     name: "鱼钩",
     desc: "钩得更牢，鱼挣扎时不容易脱钩",
-    effect: (lv) => `挣扎回拽 -${Math.round(lv * 7)}% · 松手宽限 +${(lv * 0.45).toFixed(1)}秒`,
+    effect: (lv) => `挣扎回拽 -${Math.round(gearRamp(lv, 0.07) * 100)}% · 松手宽限 +${gearRamp(lv, 0.45, 5, 0.09).toFixed(1)}秒`,
   },
   {
     id: "line",
     name: "鱼线",
     desc: "线材更耐拉，稀有猛鱼不容易把线绷断",
-    effect: (lv) => `收线 +${Math.round(lv * 4.5)}% · 挣扎更稀疏${lv ? ` · 断线 -${(lv * 1.2).toFixed(1)}%` : " · 防断线"}`,
+    effect: (lv) => `收线 +${Math.round(gearRamp(lv, 0.045, 5, 0.009) * 100)}% · 挣扎更稀疏${lv ? ` · 断线 -${(gearRamp(lv, 0.012, 5, 0.0024) * 100).toFixed(1)}%` : " · 防断线"}`,
   },
   {
     id: "lure",
     name: "假饵",
     desc: "专门吸引稀有大鱼上钩",
-    effect: (lv) => `稀有鱼 +${Math.round(lv * 16)}% · 中型鱼 +${Math.round(lv * 5)}%`,
+    effect: (lv) => {
+      const legend = lv >= 3 ? Math.round(gearRamp(lv - 2, 0.03, 3, 0.012) * 100) : 0;
+      const myth = lv >= 4 ? Math.round(gearRamp(lv - 3, 0.05, 2, 0.015) * 100) : 0;
+      // 从低到高排列：中型 → 稀有以上 → 传说 → 神话。
+      const parts = [`中型 +${Math.round(gearRamp(lv, 0.05, 5, 0.01) * 100)}%`];
+      parts.push(`稀有以上 +${Math.round(gearRamp(lv, 0.12, 5, 0.024) * 100)}%`);
+      if (legend) parts.push(`传说 +${legend}%`);
+      if (myth) parts.push(`神话 +${myth}%`);
+      return parts.join(" · ");
+    },
   },
 ];
 
@@ -68,10 +86,20 @@ export const SKIN_SETS = {
   float: {
     name: "浮漂",
     skins: [
-      { id: "classic", name: "银白", cost: 0, color: "#ffffff" },
-      { id: "glow", name: "荧光绿", cost: 140, color: "#a5ff9c" },
-      { id: "pearl", name: "珍珠粉", cost: 220, color: "#ffd3e2" },
-      { id: "star", name: "星光", cost: 320, color: "#fff2a6" },
+      { id: "classic", name: "银白", cost: 0, color: "#ffffff", accent: "#ff7a5c" },
+      { id: "glow", name: "荧光绿", cost: 140, color: "#a5ff9c", accent: "#2f9a55" },
+      { id: "pearl", name: "珍珠粉", cost: 220, color: "#ffd3e2", accent: "#c94f63" },
+      { id: "star", name: "星光", cost: 320, color: "#fff2a6", accent: "#d9a92e" },
+    ],
+  },
+  bait: {
+    name: "鱼饵",
+    skins: [
+      { id: "classic", name: "红虫", cost: 0, color: "#ff7a5c", accent: "#b8402f", glow: "rgba(255,170,140,0.5)" },
+      { id: "lime", name: "荧光青", cost: 120, color: "#7fe08a", accent: "#2f9a55", glow: "rgba(150,255,180,0.62)" },
+      { id: "gold", name: "金亮片", cost: 220, color: "#ffd15c", accent: "#c88b1a", glow: "rgba(255,224,130,0.72)" },
+      { id: "violet", name: "幻紫", cost: 340, color: "#c79bff", accent: "#7a4ab8", glow: "rgba(200,160,255,0.78)" },
+      { id: "star", name: "星辰", cost: 480, color: "#fff0a6", accent: "#d9a92e", glow: "rgba(255,240,166,0.9)" },
     ],
   },
   splash: {
@@ -246,17 +274,25 @@ export function gearEffects(save) {
   const hook = save?.gear?.hook || 0;
   const line = save?.gear?.line || 0;
   const lure = save?.gear?.lure || 0;
+  // 假饵前两级只抬稀有整体权重；3 级开始单独追传说，4 级开始追神话。
+  // 5 级后成长放缓：等级上限拉到 10，但老存档的 5 级收益原样保留。
+  const legendBonus = lure >= 3 ? gearRamp(lure - 2, 0.03, 3, 0.012) : 0;
+  const mythBonus = lure >= 4 ? gearRamp(lure - 3, 0.05, 2, 0.015) : 0;
   return {
-    rareBonus: rod * 0.06 + lure * 0.16,
-    midBonus: lure * 0.05,
-    biteBonus: rod * 0.025,
-    slackBonus: hook * 0.45,
-    dipFactor: 1 - hook * 0.07,
-    rateFactor: 1 + line * 0.045,
-    struggleFactor: 1 + line * 0.04,
+    rareBonus: gearRamp(rod, 0.06) + gearRamp(lure, 0.12, 5, 0.024),
+    legendBonus,
+    mythBonus,
+    midBonus: gearRamp(lure, 0.05, 5, 0.01),
+    biteBonus: gearRamp(rod, 0.025, 5, 0.005),
+    slackBonus: gearRamp(hook, 0.45, 5, 0.09),
+    dipFactor: 1 - gearRamp(hook, 0.07, 5, 0.014),
+    rateFactor: 1 + gearRamp(line, 0.045, 5, 0.009),
+    struggleFactor: 1 + gearRamp(line, 0.04, 5, 0.008),
     // 收线出水区：鱼钩/鱼线防滑脱、鱼竿控鱼、鱼饵提升上鱼率。
-    escapeResist: hook * 0.09 + line * 0.06 + rod * 0.05,
-    catchBoost: lure * 0.14 + rod * 0.05,
+    escapeResist: gearRamp(hook, 0.09, 5, 0.018)
+      + gearRamp(line, 0.06, 5, 0.012)
+      + gearRamp(rod, 0.05, 5, 0.01),
+    catchBoost: gearRamp(lure, 0.14, 5, 0.028) + gearRamp(rod, 0.05, 5, 0.01),
   };
 }
 

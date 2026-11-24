@@ -43,12 +43,31 @@ test("鱼种概率：按海域真实权重求和为 1，深海加成只在本海
     assert.ok(Math.abs(tierSum - 1) < 1e-9);
   }
   const base = speciesOdds(saveWith(), 1, {});
-  const boosted = speciesOdds(saveWith({ rod: 5, lure: 5 }), 1, { sonar: true });
+  const boosted = speciesOdds(saveWith({ rod: 10, lure: 10 }), 1, { sonar: true });
   assert.ok(boosted.byTier.legend > base.byTier.legend && boosted.byTier.myth > base.byTier.myth, "装备 + 声呐提高传说/神话出现率");
   assert.ok(boosted.byTier.small < base.byTier.small, "加权只改变相对占比");
   assert.equal(boosted.sea, "shallow");
   // 传说确实能抽出来，概率显示为 0 才是真的钓不到。
   assert.ok(boosted.list.some((item) => isHighWeight(item.fish.tier) && item.chance > 0));
+});
+
+test("假饵满级对传说/神话单独加权，稀有以上文案不再名不副实", () => {
+  const mid = saveWith({ lure: 2 });
+  const max = saveWith({ lure: 10 });
+  const midEffects = speciesEffects(mid);
+  const maxEffects = speciesEffects(max);
+  assert.equal(midEffects.legendBonus, 0);
+  assert.equal(midEffects.mythBonus, 0);
+  assert.ok(maxEffects.legendBonus > 0 && maxEffects.mythBonus > 0);
+
+  const base = speciesOdds(mid, 1, {});
+  const boosted = speciesOdds(max, 1, {});
+  assert.ok(boosted.byTier.rare > base.byTier.rare, "稀有基础权重也随假饵提升");
+  assert.ok(boosted.byTier.legend > base.byTier.legend, "传说满级额外受用");
+  assert.ok(boosted.byTier.myth > base.byTier.myth, "神话满级额外受用");
+  const rareGain = boosted.byTier.rare / base.byTier.rare;
+  const mythGain = boosted.byTier.myth / base.byTier.myth;
+  assert.ok(mythGain > rareGain, "神话的满级增幅高于普通稀有，升级收益明确");
 });
 
 test("声呐的大鱼加权只进鱼种抽取，不重复计入收线手感", () => {
@@ -65,7 +84,7 @@ test("出水区：道具提高上鱼率、降低脱钩率，脱钩永不为负",
   assert.ok(withItems.land > plain.land);
   assert.ok(withItems.unhook < plain.unhook);
   assert.ok(withItems.struggleUnhook < plain.struggleUnhook);
-  const maxed = catchOdds(saveWith({ rod: 5, hook: 5, line: 5, lure: 5 }), 100, { attract: true, sonar: true });
+  const maxed = catchOdds(saveWith({ rod: 10, hook: 10, line: 10, lure: 10 }), 100, { attract: true, sonar: true });
   assert.ok(maxed.unhook >= 0, "脱钩率不能为负");
   assert.ok(maxed.land > 1, "上鱼权重可以大于 1，但最终仍是概率判定");
 });
@@ -109,11 +128,11 @@ test("断竿断线只威胁大体型或高稀有生物，且升级装备能降�
   assert.equal(small.chance, 0, "普通小鱼不会拉断装备");
   assert.ok(rareBig.chance > 0 && mythHuge.chance > rareBig.chance, "体型/稀有度越高越容易断");
   assert.ok(mythHuge.chance <= 0.12, "断装备不该变成常态");
-  const geared = snapOdds(byId("kraken"), saveWith({ rod: 5, line: 5 }));
+  const geared = snapOdds(byId("kraken"), saveWith({ rod: 10, line: 10 }));
   assert.ok(geared.chance < mythHuge.chance, "满级装备应显著降低风险");
   // 谁弱先断谁：鱼竿满级而鱼线没升，威胁会落到鱼线上。
-  const weakLine = snapOdds(byId("shark"), saveWith({ rod: 5, line: 0 }));
-  const weakRod = snapOdds(byId("shark"), saveWith({ rod: 0, line: 5 }));
+  const weakLine = snapOdds(byId("shark"), saveWith({ rod: 10, line: 0 }));
+  const weakRod = snapOdds(byId("shark"), saveWith({ rod: 0, line: 10 }));
   assert.equal(weakLine.part, "line");
   assert.equal(weakRod.part, "rod");
   for (const id of ["rod", "line"]) {

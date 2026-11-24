@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import crypto from "node:crypto";
+import path from "node:path";
 import { BODY_SIZES, bodySizeForWidth, FISH, levelDef } from "../src/config.js";
-import { AQUARIUM_SCENES, approachTiming, aquariumPage, aquariumScenes, aquariumSwimmers, biteCenter, canJump, CAST_RELEASE, grabAnchor, introPose, isBottomDweller, isCephalopod, isDirectionalSwimmer, isDragon, isGrabCreature, isJelly, isNoWagLegend, isSidewaysCreature, isSoftWagLegend, jumpCandidates, jumpPose, mouthAnchor, panoramaFrame, reelFishOrientation, ROD_REST_ANGLE, rodBend, rodStrain, snapScene, SUNSET_ANCHOR, swimArtFacing, swimFlip, swingLineOffset, swimSpec } from "../src/presentation.js";
+import { ABOVE_ANCHOR, AQUARIUM_SCENES, aboveSceneFrame, anglerForeground, approachTiming, aquariumPage, aquariumScenes, aquariumSwimmers, biteCenter, canJump, CAST_RELEASE, castHandOffset, castLineSing, grabAnchor, HOUSEBOAT_ANCHOR, houseboatPlacement, HOME_JUMP_SURFACE_Y, introPose, isBottomDweller, isCephalopod, isDirectionalSwimmer, isDragon, isGrabCreature, isJelly, isNoWagLegend, isSidewaysCreature, isSoftWagLegend, jellyPulse, jumpCandidates, jumpPose, lookCameraX, lookProjectX, lookVisible, lookWorldDist, lookWorldWidth, mouthAnchor, panoramaFrame, panoramaScroll, reelFishOrientation, ROD_REST_ANGLE, rodBend, rodStrain, snapScene, SUNSET_ANCHOR, swimArtFacing, swimFlip, swingLineOffset, swimSpec, wrapLookX, fishingForegroundVisible, fishingForegroundAlpha, fishingForegroundSlide, FISHING_VIEW_SPAN, FISHING_FADE_FULL, FISHING_FADE_EMPTY } from "../src/presentation.js";
 
 test("环视位移不会露出图片外的空白", () => {
   for (const lookX of [-1, -0.5, 0, 0.5, 1]) {
@@ -13,6 +16,89 @@ test("环视位移不会露出图片外的空白", () => {
       assert.ok(f.horizonY > 0 && f.horizonY < 760);
     }
   }
+});
+
+test("前景随视角平滑淡入淡出：钓鱼朝向不透明，转出后渐渐隐没", () => {
+  // 默认钓鱼位与小幅晃动：完全不透明。
+  assert.equal(fishingForegroundAlpha(0), 1, "默认钓鱼朝向前景完全不透明");
+  assert.equal(fishingForegroundAlpha(FISHING_FADE_FULL * 0.9), 1, "全显带内不透明");
+  assert.equal(fishingForegroundVisible(0), true, "默认朝向需要绘制前景");
+
+  // 过渡带内透明度单调递减：渐渐消失，而不是到某角度瞬间整块隐没。
+  const mid1 = fishingForegroundAlpha(FISHING_FADE_FULL + (FISHING_FADE_EMPTY - FISHING_FADE_FULL) * 0.25);
+  const mid2 = fishingForegroundAlpha(FISHING_FADE_FULL + (FISHING_FADE_EMPTY - FISHING_FADE_FULL) * 0.5);
+  const mid3 = fishingForegroundAlpha(FISHING_FADE_FULL + (FISHING_FADE_EMPTY - FISHING_FADE_FULL) * 0.75);
+  assert.ok(mid1 > mid2 && mid2 > mid3, "过渡带内 alpha 单调递减（渐渐淡出）");
+  assert.ok(mid1 < 1 && mid3 > 0, "过渡带既非全显也非全隐（不是硬切换）");
+  assert.ok(Math.abs(mid2 - 0.5) < 0.02, "过渡带中点约半透明（smoothstep 平滑）");
+
+  // 转出后完全透明、不再绘制，进入纯赏景视角（如楼船那一侧 lookX≈0.8）。
+  assert.equal(fishingForegroundAlpha(FISHING_FADE_EMPTY), 0, "越出淡出带 alpha 归零");
+  assert.equal(fishingForegroundAlpha(0.8), 0, "赏景方位前景全隐");
+  assert.equal(fishingForegroundVisible(0.8), false, "全隐时跳过前景绘制");
+  assert.equal(fishingForegroundAlpha(-0.8), 0, "反向赏景方位前景全隐");
+
+  // 整圈循环：lookX 越过 ±1 绕回来，重新进入钓鱼朝向后前景渐渐出现。
+  assert.equal(fishingForegroundAlpha(2), 1, "转一整圈回到钓鱼朝向");
+  assert.equal(fishingForegroundAlpha(-2), 1, "反向转一整圈回到钓鱼朝向");
+
+  // smoothstep 两端导数为 0：刚进/刚出过渡带时 alpha 变化极小，不会突然跳变。
+  const eps = 0.004;
+  assert.ok(1 - fishingForegroundAlpha(FISHING_FADE_FULL + eps) < 0.01, "刚进过渡带几乎不变");
+  assert.ok(fishingForegroundAlpha(FISHING_FADE_EMPTY - eps) < 0.01, "快出过渡带几乎透明");
+});
+
+test("前景随转头滑出屏幕：右转往左滑、左转往右滑，起步即跟手", () => {
+  const viewW = 390;
+  const span = FISHING_FADE_EMPTY - FISHING_FADE_FULL;
+  const at = (t) => FISHING_FADE_FULL + span * t;
+
+  assert.equal(fishingForegroundSlide(0, viewW).dx, 0, "钓鱼朝向前景停在原位");
+  assert.equal(fishingForegroundSlide(FISHING_FADE_FULL, viewW).dx, 0, "容差内不滑动");
+
+  const early = fishingForegroundSlide(at(0.25), viewW);
+  const mid = fishingForegroundSlide(at(0.5), viewW);
+  const late = fishingForegroundSlide(at(0.75), viewW);
+  assert.ok(early.dx < 0 && early.dx > mid.dx && mid.dx > late.dx,
+    "右转越远，近景越往画面左侧滑（比背景快，形成视差）");
+  assert.ok(Math.abs(late.dx) > viewW * 0.7, "转出钓鱼位前船已基本滑出屏幕");
+  assert.equal(mid.dir, 1, "右转方向标记");
+
+  const left = fishingForegroundSlide(-at(0.5), viewW);
+  assert.ok(left.dx > 0 && left.dir === -1, "左转镜像：前景往画面右侧滑出");
+  assert.ok(Math.abs(left.dx + mid.dx) < 1, "左右转滑动幅度对称");
+
+  // 起步就要跟手：smoothstep 起点导数为 0 会让船在过渡带开头"卡住"，与背景不同步。
+  const eps = 0.002;
+  assert.ok(Math.abs(fishingForegroundSlide(FISHING_FADE_FULL + eps, viewW).dx) > 2,
+    "刚离开钓鱼位就开始滑动，不再停在中间等一会儿");
+  const front = Math.abs(fishingForegroundSlide(at(0.2), viewW).dx - fishingForegroundSlide(at(0.1), viewW).dx);
+  const back = Math.abs(fishingForegroundSlide(at(0.9), viewW).dx - fishingForegroundSlide(at(0.8), viewW).dx);
+  assert.ok(front > 8 && Math.abs(front - back) < 1, "全程匀速：前段不卡、后段也不突然窜出去");
+  const end = fishingForegroundSlide(FISHING_FADE_EMPTY - eps, viewW);
+  assert.ok(end.progress > 0.99 && Math.abs(end.dx) > viewW, "滑出边缘时已接近终点且速度放缓");
+});
+
+test("中景楼船绑定全景方位：默认视角看不到，转到那一侧才淡入", () => {
+  const W = 390, H = 760;
+  // 太阳归一化位置 0.503，楼船方位 0.80 —— 二者不在同一侧。
+  assert.ok(Math.abs(HOUSEBOAT_ANCHOR - ABOVE_ANCHOR.sun.x) > 0.2, "楼船与夕阳分处不同方位");
+  // 扫描一圈：楼船应当在部分角度可见、部分角度不可见（不是常驻前景）。
+  let visible = 0, hidden = 0;
+  for (let i = 0; i <= 40; i += 1) {
+    const lookX = -1 + (i / 40) * 2;
+    const f = aboveSceneFrame(lookX, 2048, 1024, W, H);
+    const p = houseboatPlacement(f, W, 40);
+    if (p && p.alpha > 0.05) visible += 1; else hidden += 1;
+  }
+  assert.ok(visible > 0, "存在能看到楼船的方位");
+  assert.ok(hidden > 0, "存在看不到楼船的方位（不会常驻）");
+  // 楼船 x 随 lookX 单调移动，和背景同步滚动，不是钉死也不是乱跳。
+  const f1 = aboveSceneFrame(-0.2, 2048, 1024, W, H);
+  const f2 = aboveSceneFrame(0.0, 2048, 1024, W, H);
+  const p1 = houseboatPlacement(f1, W, 40);
+  const p2 = houseboatPlacement(f2, W, 40);
+  if (p1 && p2) assert.ok(p2.x < p1.x, "转头时楼船随背景向左滚动");
 });
 
 test("向右拖动会看到更右侧的海面，方位读数随之变化", () => {
@@ -260,11 +346,13 @@ test("人形/头足类用贴图真实的手拎钩，而不是嘴咬钩", () => {
   }
   assert.equal(isGrabCreature("cre_dragongreen"), false, "神龙仍用嘴咬钩");
   assert.equal(grabAnchor("cre_dragongreen"), null);
-  // 水母/头足类也用自己的触手卷钩柄，锚点在垂下的触手上（y>0.6），不落在伞帽顶。
+  // 水母/头足类锚点是"钩柄落点"：鱼线从上方连到钩柄，伞帽下缘在 0.54，
+  // 所以水母锚点必须在 0.54 以下才不会让线穿过伞盖；钩尖再垂下约 0.2 图高，
+  // 正好落在触手中段被卷住。头足类腕足比例不同，沿用各自量取值。
   for (const id of ["jellyfish", "crownjelly", "glowjelly", "siphonophore", "vampire", "dumbo"]) {
     assert.equal(isGrabCreature(`cre_${id}`), true, `${id} 用触手卷钩`);
     const g = grabAnchor(`cre_${id}`);
-    assert.ok(g && g.y > 0.6, `${id} 锚点在触手上而非伞帽顶`);
+    assert.ok(g && g.y >= 0.54 && g.y <= 0.72, `${id} 锚点在伞帽下缘以下的触手上`);
     assert.equal(g.gap, 0);
   }
   // 手锚点必须在贴图真实的手/触手上，不能落回身体中央（否则又要补假手臂）。
@@ -561,4 +649,212 @@ test("远距离咬钩候选也会先游到位再咬钩，不会半路咬空钩",
   // 近距离时可保持原节奏，不被无故拖长。
   const near = approachTiming(2.6, 60);
   assert.equal(near.biteAt, 2.6, "近鱼不延长等待");
+});
+
+test("抛竿手腕带动握点：蓄力后拉下沉、前挥前送抬升、收势归位且连续", () => {
+  const wind = castHandOffset(0.2);   // 蓄力
+  const release = castHandOffset(CAST_RELEASE); // 出手顶点
+  const settle = castHandOffset(0.98); // 收势
+  assert.ok(wind.x < -1 && wind.y > 1, "蓄力时手向后下方沉");
+  assert.ok(release.x > 5 && release.y < -3, "前挥顶点手向前上方送");
+  assert.ok(Math.hypot(settle.x, settle.y) < 2, "收势后握点归位");
+  // 连续无跳变。
+  let prev = castHandOffset(0);
+  for (let i = 1; i <= 300; i += 1) {
+    const o = castHandOffset(i / 300);
+    assert.ok(Math.hypot(o.x - prev.x, o.y - prev.y) < 3, `握点第${i}帧不跳变`);
+    prev = o;
+  }
+  // 线鸣只在出手窗口出现，峰值在顶点、两端为 0。
+  assert.equal(castLineSing(0), 0);
+  assert.equal(castLineSing(1), 0);
+  assert.ok(castLineSing(CAST_RELEASE) > 0.95, "出手瞬间线鸣最强");
+  assert.ok(castLineSing(CAST_RELEASE - 0.2) < castLineSing(CAST_RELEASE - 0.02), "接近顶点线鸣渐强");
+});
+
+test("水下360环视滚动：位置随朝向单调变化、整圈循环、纵向不露白", () => {
+  const IW = 1600, IH = 756, VW = 390, VH = 760;
+  const left = panoramaScroll(-1, IW, IH, VW, VH);
+  const mid = panoramaScroll(0, IW, IH, VW, VH);
+  const right = panoramaScroll(1, IW, IH, VW, VH);
+  assert.ok(left.ox > mid.ox && mid.ox > right.ox, "向右看时全景向左滑动");
+  assert.equal(left.degree, 0);
+  assert.equal(mid.degree, 180);
+  assert.equal(right.degree, 360);
+  // 整圈跨度正好一个周期，可无缝循环。
+  assert.ok(Math.abs((left.ox - right.ox) - left.period) < 0.01, "整圈滚动跨度等于一个周期");
+  // 纵向 cover：图高缩放后覆盖屏幕（dh>=VH），不会露底。
+  assert.ok(mid.dh >= VH - 0.01, "纵向铺满不露白");
+  // 平铺三份能覆盖任意视野。
+  assert.ok(mid.dw >= VW, "图宽缩放后覆盖屏幕");
+});
+
+test("水面360环视：全景循环滚动、太阳随之移动、海平线稳定、转满一圈无缝", () => {
+  const IW = 2048, IH = 1024, VW = 390, VH = 760;
+  const L = aboveSceneFrame(-1, IW, IH, VW, VH);
+  const M = aboveSceneFrame(0, IW, IH, VW, VH);
+  const R = aboveSceneFrame(1, IW, IH, VW, VH);
+  // 横向滚动：右看时全景向左移，整圈跨度正好一个周期，可无缝循环。
+  assert.ok(L.ox > M.ox && M.ox > R.ox, "向右看全景向左滑");
+  assert.ok(Math.abs((L.ox - R.ox) - L.period) < 0.01, "整圈跨度=一个周期");
+  // 海平线不随朝向变化（真实转头时水平线高度恒定）。
+  assert.ok(Math.abs(L.horizonY - M.horizonY) < 1e-6);
+  assert.ok(Math.abs(M.horizonY - R.horizonY) < 1e-6);
+  // 太阳跟全景滚动：转满一圈回到同一屏幕位置。
+  assert.ok(Math.abs(L.sun.x - R.sun.x) < 0.01, "转满一圈太阳回到原处");
+  assert.ok(Math.abs(M.sun.x - L.sun.x) > 10, "转头时太阳确实移动");
+  assert.ok(M.dh >= VH - 0.01, "纵向铺满不露白");
+  // 太阳归一化锚点在合理位置，且 wrap 后落在 [0,period)。
+  assert.ok(ABOVE_ANCHOR.sun.x > 0 && ABOVE_ANCHOR.sun.x < 1);
+  assert.ok(M.sun.x >= 0 && M.sun.x < M.period);
+});
+
+test("水面固定前景：完整船浮在水面且不随朝向移动，手/脸锚点稳定", () => {
+  const fg = anglerForeground(390, 760, 902, 693, 560);
+  assert.ok(fg.x > 0 && fg.x < 390 * 0.2, "居中偏左");
+  // 船底压在水面线稍下方：吃水感，不是贴屏幕底边。
+  const bottom = fg.y + fg.h * 0.99;
+  assert.ok(Math.abs(bottom - 560) < 20, "船底对齐水面线");
+  assert.ok(fg.w > 0 && fg.h > 0);
+  // 前景是固定构图：同一屏尺寸下每次调用结果一致（与 lookX 无关）。
+  const again = anglerForeground(390, 760, 902, 693, 560);
+  assert.deepEqual(fg, again, "前景不随环视角度变化");
+  assert.ok(fg.hand.x > fg.x && fg.hand.x < fg.x + fg.w, "握竿点在人物图内");
+  assert.ok(fg.face.y > fg.y && fg.face.y < fg.y + fg.h, "脸部锚点在人物图内");
+  // 握点必须落在拳头上（图内 0.545/0.72），否则鱼竿会悬在手上方"没握住"。
+  assert.ok(Math.abs((fg.hand.x - fg.x) / fg.w - 0.545) < 1e-6, "握点在拳头 x");
+  assert.ok(Math.abs((fg.hand.y - fg.y) / fg.h - 0.72) < 1e-6, "握点在拳头 y");
+  assert.ok(fg.bowX > fg.hand.x, "船头在握竿点右侧，鱼漂可落在船头前方");
+});
+
+test("环视角度连续转圈：取模后仍在规范区间，越过边界不卡住且两端无缝", () => {
+  // 规范区间 [-1, 1)：-1 与 1 是同一朝向。
+  assert.ok(Math.abs(wrapLookX(-1) - -1) < 1e-9);
+  assert.ok(wrapLookX(1) >= -1 && wrapLookX(1) < 1, "1 折回 -1 附近");
+  assert.ok(Math.abs(wrapLookX(1) - wrapLookX(-1)) < 1e-9, "整圈两端是同一朝向，无缝");
+  // 越界继续累加：从 0.95 右转到 1.05，等价 -0.95，不会卡在边界。
+  const crossed = wrapLookX(0.95 + 0.1);
+  assert.ok(crossed < -0.9 && crossed > -1, "越过 +1 后从 -1 侧继续，可一直转圈");
+  const crossedL = wrapLookX(-0.95 - 0.1);
+  assert.ok(crossedL > 0.9 && crossedL < 1, "向左越过 -1 后从 +1 侧继续");
+  // 每转满一圈 lookX 变化 2（=±1 一个来回），偶数圈累加后朝向不变。
+  for (const k of [2, 4, -6, 8]) {
+    const v = wrapLookX(k + 0.3);
+    assert.ok(v >= -1 && v < 1, `多圈后仍在区间 ${k}`);
+    assert.ok(Math.abs(v - wrapLookX(0.3)) < 1e-9, "整圈数与朝向无关");
+  }
+});
+
+test("水下环视世界坐标：不同朝向看到不同的鱼，转满一圈回到原点", () => {
+  const W0 = 390;
+  const worldW = lookWorldWidth(W0);
+  assert.ok(worldW > W0 * 2, "世界带比一屏宽，才看得到不同方向");
+  // 12 条鱼均匀分布在世界带
+  const fish = Array.from({ length: 12 }, (_, i) => ({ id: i, wx: (i + 0.5) / 12 * worldW }));
+  const seenAt = (lookX) => {
+    const cam = lookCameraX(lookX, W0);
+    return fish.filter((f) => lookVisible(lookProjectX(f.wx, cam, worldW, W0), W0, 0)).map((f) => f.id);
+  };
+  const a = seenAt(-0.6);
+  const mid = seenAt(0);
+  const b = seenAt(0.6);
+  assert.ok(a.length && mid.length && b.length, "每个朝向都有鱼可见");
+  assert.notDeepEqual(a, mid, "不同朝向看到的鱼不同");
+  assert.notDeepEqual(mid, b, "不同朝向看到的鱼不同");
+  assert.deepEqual(seenAt(-1), seenAt(1), "转满一圈回到同一批鱼（无缝循环）");
+  // 同一条鱼：相机右转时鱼相对屏幕往左移（世界固定、相机在动）。
+  // 取正位于相机前方的鱼（lookX=0 时 camX=worldW/2），避开环绕半圈的跳变。
+  const camMid = lookCameraX(0, W0);
+  const f = { wx: camMid };
+  const camL = lookCameraX(-0.04, W0), camR = lookCameraX(0.04, W0);
+  assert.ok(lookProjectX(f.wx, camR, worldW, W0) < lookProjectX(f.wx, camL, worldW, W0),
+    "相机右转，鱼在屏幕上左移");
+  // 环形距离取最短路径。
+  assert.ok(Math.abs(lookWorldDist(10, worldW - 10, worldW) - 20) < 1e-9);
+});
+
+test("水母脉冲非对称：收缩上浮快、舒张下沉慢，符合真实水母运动", () => {
+  const TAU = Math.PI * 2;
+  // 收缩相只占前 28%，却能完成 0→峰值的全部上升；舒张相占 72% 缓慢落回。
+  const pContract = jellyPulse(TAU * 0.28);   // 收缩结束、升到最高
+  const pMidRelax = jellyPulse(TAU * 0.64);   // 舒张中途
+  const pEnd = jellyPulse(TAU * 0.999);       // 接近落回底部
+  assert.ok(pContract.thrust > 0.95, "收缩相末段推进力应达到峰值");
+  assert.ok(pContract.rise > 0.9, "收缩相末段应升到最高点");
+  assert.ok(pMidRelax.rise < pContract.rise, "舒张相应从高处回落");
+  assert.ok(pEnd.rise < -0.8, "舒张相结束应落回低位");
+  // 收缩相(28% 周期)的上升幅度 > 舒张相等量时间里下降幅度 → 快升慢降。
+  const upSpeed = (pContract.rise - jellyPulse(0).rise) / 0.28;
+  const downSpeed = (pContract.rise - pEnd.rise) / 0.72;
+  assert.ok(upSpeed > downSpeed, `上升应快于下降 ${upSpeed} vs ${downSpeed}`);
+  // 喷水推力集中在上浮相：收缩相末段达到峰值、舒张相末段几乎回落到零（靠弹性下沉而非主动推进）。
+  assert.ok(jellyPulse(TAU * 0.14).thrust > 0.6, "收缩相推力应持续爬升");
+  assert.ok(jellyPulse(TAU * 0.64).thrust < 0.85, "舒张相推力应持续回落");
+  assert.ok(jellyPulse(TAU * 0.999).thrust < 0.05, "舒张相末段应几乎停止喷水");
+});
+
+test("五档稀有度都有独立的分类标记与配色", () => {
+  // 延迟导入避免顶层 import 过长；tierLabel/tierColor 必须覆盖所有生物。
+  return import("../src/config.js").then(({ TIER_LABEL, TIER_COLORS, FISH }) => {
+    const tiers = ["small", "mid", "rare", "legend", "myth"];
+    const labels = tiers.map((t) => TIER_LABEL[t]);
+    assert.deepEqual(labels, ["普通", "高级", "稀有", "传说", "神话"]);
+    assert.equal(new Set(labels).size, 5, "五档名称不能重复");
+    for (const t of tiers) {
+      assert.ok(TIER_COLORS[t]?.main, `${t} 缺少标记配色`);
+    }
+    for (const fish of FISH) {
+      assert.ok(TIER_LABEL[fish.tier], `${fish.id} 缺少分类标记`);
+    }
+  });
+});
+
+test("首页鱼跃落点贴着设计稿海平线，不会浮在半空", () => {
+  // 设计稿 1122×1920：水天交界线实测在 y≈1185~1195（天空暖亮、海面转暗的分界）。
+  // 落点必须落在这条线附近；早先的 1125 会让水花画在海平线上方约 65px 的半空。
+  assert.ok(HOME_JUMP_SURFACE_Y >= 1180 && HOME_JUMP_SURFACE_Y <= 1200,
+    `落点 ${HOME_JUMP_SURFACE_Y} 应落在设计稿海平线区间 1180~1200`);
+});
+
+test("三只水母是不同形态的独立素材，不是同一张图的色相变体", () => {
+  // 回归防护：早先用同一张发光水母做 hue_shift=0/-14/+34，形状完全一样。
+  // 现在三只按真实品种分别绘制（扁圆盘/高钟形/蓝光环），文件哈希必须互不相同。
+  const dir = path.join(process.cwd(), "public/res/textures/creatures");
+  const names = ["jellyfish", "crownjelly", "glowjelly"];
+  const hashes = names.map((n) => {
+    const p = path.join(dir, `${n}.png`);
+    assert.ok(fs.existsSync(p), `${n}.png 素材应存在`);
+    return crypto.createHash("md5").update(fs.readFileSync(p)).digest("hex");
+  });
+  assert.equal(new Set(hashes).size, 3, "三只水母素材内容必须互不相同");
+});
+
+test("水面前景可下沉复刻首页近景透视，握点/船头同步下沉不脱节", () => {
+  const base = anglerForeground(390, 693, 902, 693, 521, 0);
+  const sunk = anglerForeground(390, 693, 902, 693, 521, 150);
+  assert.ok(Math.abs(sunk.y - base.y - 150) < 1e-6, "船整体下沉 sink");
+  assert.ok(Math.abs(sunk.hand.y - base.hand.y - 150) < 1e-6, "握竿点同步下沉");
+  assert.ok(Math.abs(sunk.waterY - base.waterY - 150) < 1e-6, "吃水线同步下沉");
+  assert.equal(sunk.bowX, base.bowX, "船头水平位置不变（鱼漂落点稳定）");
+  // 握点仍在拳头归一化位置，不会因下沉而"手握空"。
+  assert.ok(Math.abs((sunk.hand.y - sunk.y) / sunk.h - 0.72) < 1e-6);
+  // 默认 sink=0 时完全等于旧行为，兼容既有测试。
+  const again = anglerForeground(390, 693, 902, 693, 521);
+  assert.equal(again.sink, 0);
+  assert.ok(Math.abs(again.y - base.y) < 1e-6);
+});
+
+test("水面前景可下沉复刻首页近景透视，握点/船头同步下沉不脱节", () => {
+  const base = anglerForeground(390, 693, 902, 693, 521, 0);
+  const sunk = anglerForeground(390, 693, 902, 693, 521, 150);
+  assert.ok(Math.abs(sunk.y - base.y - 150) < 1e-6, "船整体下沉 sink");
+  assert.ok(Math.abs(sunk.hand.y - base.hand.y - 150) < 1e-6, "握竿点同步下沉");
+  assert.ok(Math.abs(sunk.waterY - base.waterY - 150) < 1e-6, "吃水线同步下沉");
+  assert.equal(sunk.bowX, base.bowX, "船头水平位置不变（鱼漂落点稳定）");
+  // 握点仍在拳头归一化位置，不会因下沉而"手握空"。
+  assert.ok(Math.abs((sunk.hand.y - sunk.y) / sunk.h - 0.72) < 1e-6);
+  // 默认 sink=0 时完全等于旧行为，兼容既有测试。
+  const again = anglerForeground(390, 693, 902, 693, 521);
+  assert.equal(again.sink, 0);
+  assert.ok(Math.abs(again.y - base.y) < 1e-6);
 });

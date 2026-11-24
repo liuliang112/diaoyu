@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { FISH, TEXTURE_FILES } from "../src/config.js";
-import { grabAnchor, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
+import { anglerForeground, grabAnchor, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
 import { FishingGame } from "../src/game.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -87,6 +87,19 @@ test("斜向/盘绕原画都改用水平舒展的水下贴图，游动朝向与�
   assert.equal(swimArtFacing({ colorKey: "cre_orca", faceRight: true }), true);
   assert.equal(reelFishOrientation({ colorKey: "cre_humpback", faceRight: false }).flip, true);
   assert.equal(reelFishOrientation({ colorKey: "cre_orca", faceRight: true }).flip, false);
+});
+
+test("咬钩姿态的头朝向也按游动贴图判断：鲸鲨头在右、座头鲸头在左，摆幅才落在尾巴", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.images = { hook: { width: 34, height: 48 } };
+  game.hook = { x: 195, y: 360 };
+  const art = { width: 1000, height: 500 };
+  game.images.cre_whaleshark = art;
+  game.images.cre_humpback = art;
+  const whaleShark = game.hookPose({ colorKey: "cre_whaleshark", faceRight: false, displayWidth: 270 }, true);
+  assert.equal(whaleShark.headOnRight, true, "鲸鲨图鉴朝左，但游动贴图头在右");
+  const humpback = game.hookPose({ colorKey: "cre_humpback", faceRight: false, displayWidth: 340 }, true);
+  assert.equal(humpback.headOnRight, false, "座头鲸游动贴图头在左");
 });
 
 test("全部生物嘴/抓钩锚点落在图片内，抓钩类不误用嘴锚点", () => {
@@ -173,7 +186,7 @@ test("头足类按真实机制游动：外套膜同步喷缩、腕足并拢轻�
         const u = i / cols;
         if (u < 0.25 || u > 0.75) continue; // 排除侧鳍带
         const p = mesh[j][i];
-        const dx = p.x - (-width / 2 + u * width);
+        const dx = p.x - u * width;
         const off = (u - 0.5) * width;
         if (Math.abs(off) < 1) continue;
         const r = dx / off;
@@ -187,7 +200,7 @@ test("头足类按真实机制游动：外套膜同步喷缩、腕足并拢轻�
   const signAt = (m) => {
     const u = 0.25;
     const i = Math.round(u * cols);
-    const dx = meshes[m][2][i].x - (-width / 2 + u * width);
+    const dx = meshes[m][2][i].x - u * width;
     return Math.sign(dx);
   };
   const signs = phases.map((_, m) => signAt(m));
@@ -371,7 +384,556 @@ test("乌贼和章鱼用自身腕足卷钩柄，不再用嘴叼钩", () => {
     const grab = grabAnchor(key);
     assert.ok(grab, `${id} 有腕足锚点`);
     assert.equal(grab.gap, 0, `${id} 钩尖直接落在自身腕足上`);
-    // 锚点落在贴图内且在中下段腕足区（不是嘴/脸中央）。
-    assert.ok(grab.y > 0.35 && grab.y < 0.85, `${id} 锚点在腕足高度`);
+    assert.ok(grab.y > 0.35 && grab.y < 0.92, `${id} 锚点在腕足高度`);
+    // 锚点必须靠近中轴：反算出的身体中心离钩才会近，不再像"隔着距离咬空钩"。
+    assert.ok(Math.abs(grab.x - 0.5) < 0.12, `${id} 锚点靠近中轴，身体不被推离钩`);
   }
+});
+
+test("第三人称前景不随环视漂移：水面线固定，人物船锚点与 lookX 无关", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.H = 760;
+  game.sunsetFrame = { horizonY: 436.4 };
+  game.lookY = 0;
+  const fixed = game.surfaceY(true);
+  game.lookY = 0.5;
+  assert.equal(game.surfaceY(true), fixed, "垂直环视不能拽动前景水面线");
+  game.lookX = -1;
+  const left = anglerForeground(750, 760, 902, 693, fixed, 40);
+  game.lookX = 1;
+  const right = anglerForeground(750, 760, 902, 693, fixed, 40);
+  assert.deepEqual(left, right, "水平环视只转背景，人物船与握点始终钉在屏幕原位");
+});
+
+test("首页是静态主界面：环视 lookX/lookY 不平移设计稿，人物船鱼竿钉死", () => {
+  const game = Object.create(FishingGame.prototype);
+  const draws = [];
+  game.ctx = new Proxy({}, {
+    get(t, k) {
+      if (k === "drawImage") return (...a) => draws.push(a.slice(1));
+      if (k === "createLinearGradient" || k === "createRadialGradient") return () => ({ addColorStop: noop });
+      return noop;
+    },
+    set(t, k, v) { t[k] = v; return true; },
+  });
+  const art = { width: 1122, height: 1920 };
+  game.images = { bg_home_design: art };
+  game.W = 390; game.H = 760;
+  game.save = { selected: 0, coins: 0 };
+  game.drawJumps = noop; game.drawHomeLiveValues = noop;
+  game.drawHomeMapButton = noop; game.drawHomeHotspots = noop;
+  game.lookX = 0; game.lookY = 0;
+  game.drawHome();
+  const base = draws[0].slice(0, 2);
+  game.lookX = 1; game.lookY = 0.5;
+  draws.length = 0;
+  game.drawHome();
+  assert.deepEqual(draws[0].slice(0, 2), base, "首页整图坐标不随环视变化，前景人物/船/竿不被拖动");
+});
+
+test("环视期间冻结鱼竿海风微摆：前景在转视角时绝对静止", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.ctx = stubCtx;
+  const hand = { x: 180, y: 600 };
+  const skin = { color: "#b8793c", accent: "#7a4c22", length: 1, width: 1 };
+  game.phase = "waiting";
+  game.castAnim = 0;
+  game.lookHintT = 1.2; // 正在/刚环视
+  game.time = 0;
+  const tipA = game.drawRod(game.ctx, hand, skin, 0);
+  game.time = 7.3;      // 时间变化很大，若不冻结 wave 竿稍会明显偏移
+  const tipB = game.drawRod(game.ctx, hand, skin, 0);
+  assert.deepEqual(tipA, tipB, "环视期间竿稍不随时间摆动，人物手里的竿绝对固定");
+});
+
+test("乌贼章鱼咬钩时腕足卷曲处精确落在钩柄上", () => {
+  // 真正要保证的关系不是「身体中心贴钩」（腕足长时身体本就在钩上方），
+  // 而是「贴图里那条腕足的卷曲处 = 钩柄」，这样看起来才是触手拎着钩。
+  const game = Object.create(FishingGame.prototype);
+  game.ctx = stubCtx;
+  game.hook = { x: 270, y: 300, angle: 0 };
+  const hookArt = { width: 214, height: 291 };
+  for (const id of ["squid", "octopus"]) {
+    const def = FISH.find((f) => f.id === id);
+    const spec = swimSpec(def.colorKey);
+    const dims = id === "squid" ? { width: 624, height: 934 } : { width: 512, height: 494 };
+    game.images = { hook: hookArt, [spec.art]: dims };
+    const ga = grabAnchor(def.colorKey);
+    for (const headRight of [true, false]) {
+      const p = game.hookPose(def, headRight);
+      const lx = (ga.x - 0.5) * p.width * (p.flip ? -1 : 1);
+      const ly = (ga.y - 0.5) * p.height;
+      const cos = Math.cos(p.tilt), sin = Math.sin(p.tilt);
+      const ax = p.cx + lx * cos - ly * sin;
+      const ay = p.cy + lx * sin + ly * cos;
+      const gap = Math.hypot(ax - game.hook.x, ay - game.hook.y);
+      assert.ok(gap < 4, `${id} headRight=${headRight} 腕足卷曲处离钩柄 ${gap.toFixed(1)}px，应贴合`);
+    }
+  }
+});
+
+test("水母用侧边触手卷钩：钩尖落在触须上，伞盖让开从上方垂下的鱼线", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.ctx = stubCtx;
+  game.hook = { x: 270, y: 300, angle: 0 };
+  const hookArt = { width: 214, height: 291 };
+  const hw = 34;
+  const hh = hw * (hookArt.height / hookArt.width);
+  for (const id of ["jellyfish", "crownjelly", "glowjelly"]) {
+    const def = FISH.find((f) => f.id === id);
+    const spec = swimSpec(def.colorKey);
+    game.images = { hook: hookArt, [spec.art]: { width: 512, height: 512 } };
+    for (const headRight of [true, false]) {
+      const p = game.hookPose(def, headRight);
+      const tipDX = (0.03 - 0.7) * hw;
+      const tipX = game.hook.x + (headRight === false ? -tipDX : tipDX);
+      const tipY = game.hook.y + (0.68 - 0.14) * hh;
+      // 钩尖必须落在水母图的中轴触须束（x≈0.5、y≈0.68），
+      // 不能像旧版那样甩到图底外（y≈0.93）看着钩在旁边。
+      const u = (tipX - p.cx) / p.width + 0.5;
+      const v = (tipY - p.cy) / p.height + 0.5;
+      assert.ok(Math.abs(u - 0.5) < 0.08, `${id} headRight=${headRight} 钩尖应落在中轴触须，got ${u.toFixed(2)}`);
+      assert.ok(v > 0.55 && v < 0.82, `${id} headRight=${headRight} 钩尖纵向应落在触须上，got ${v.toFixed(2)}`);
+      // 钩柄（挂线环）应落在伞盖侧缘外（x≈0.24/0.76、y≈0.37），
+      // 鱼线从上方垂下才不会穿过伞盖中心。
+      const eyeU = (game.hook.x - p.cx) / p.width + 0.5;
+      const eyeV = (game.hook.y - p.cy) / p.height + 0.5;
+      assert.ok(Math.abs(eyeU - 0.5) > 0.2, `${id} headRight=${headRight} 钩柄应移到伞盖侧缘外，got ${eyeU.toFixed(2)}`);
+      assert.ok(eyeV < 0.55, `${id} headRight=${headRight} 钩柄应在伞盖高度，got ${eyeV.toFixed(2)}`);
+      assert.ok(grabAnchor(def.colorKey).y > 0.54, `${id} 钩尖锚点应在伞帽下缘以下`);
+    }
+  }
+});
+
+test("弹窗按钮文字严格居中：用按钮中线，不再额外下移", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const m = src.match(/this\.text\(label, x \+ w \/ 2, ([^,]+), 15, "#fffaf0", "center", w - 12\)/);
+  assert.ok(m, "找到弹窗按钮文字的绘制参数");
+  assert.equal(m[1].trim(), "y + h / 2", "文字纵坐标应正好是按钮中线，不能写死 +5 造成偏下");
+});
+
+test("成功弹窗：标题上移到留白框内、图限高不挡文字、浅色托底不用黑块", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const success = src.slice(src.indexOf("  drawSuccess(popup, x, y, w, h) {"), src.indexOf("  drawSnapPopup()"));
+  // 标题保持在卡片水平中线，上移到用户框选的顶部留白区，不贴顶边也不压内框。
+  assert.ok(success.includes('"钓到了！", x + w / 2, y + h * 0.074,'),
+    "标题应水平居中、落在顶部留白框中");
+  assert.ok(!success.includes('"钓到了！", x + w / 2, y + h * 0.095,'), "不能回到偏下的旧位置");
+  assert.ok(!success.includes('"钓到了！", x + w / 2, y + h * 0.055,'), "不能回到贴顶边的旧位置");
+  assert.ok(!success.includes('"钓到了！", x + w / 2, y + h * 0.14,'), "不能回到压内框的旧位置");
+  // 生物图限制最大高度：竖长生物（乌贼/北海巨妖）不会顶到鱼名/金币。
+  assert.ok(success.includes("Math.min(1, 0.45 + popup.age * 2.2), h * 0.21"),
+    "成功弹窗给生物图传入最大高度上限");
+  const fishFn = src.slice(src.indexOf("  drawPopupFish(fish, x, y, w, h, scale, maxH"), src.indexOf("  drawToast()"));
+  assert.ok(fishFn.includes("if (fh > maxH)"), "超过高度上限时等比缩放");
+  const fishTop = success.match(/drawPopupFish\(popup\.fish, x, y, w, h,[^\n]*h \* 0\.21\)/);
+  const infoTop = success.match(/const infoTop = y \+ h \* (0\.\d+)/);
+  assert.ok(fishTop, "成功弹窗仍走限高图片入口");
+  assert.ok(infoTop && Number(infoTop[1]) >= 0.43,
+    "文字区从 0.43h 之后才开始：竖长生物图最高只到 0.43h，不会盖住鱼名/金币");
+  // 文字托底与蓝色卡片同色系，并靠文字投影保证深色生物下可读。
+  assert.ok(success.includes("rgba(255,255,255,0.3)") && !success.includes("rgba(6, 38, 74"),
+    "文字区用浅色磨砂托底，不再是一块黑区");
+  assert.ok(success.includes("plate.addColorStop(1, \"rgba(255,255,255,0)\")"),
+    "托底上下渐隐，不切出硬边色块");
+  assert.ok(success.includes("shadowColor = \"rgba(8,48,82,0.55)\""), "文字保留投影应对深色生物");
+  assert.ok(success.includes("createRadialGradient(fx, fcy"), "生物图背后加柔白光晕");
+  assert.ok(!success.includes("马上继续垂钓"), "删掉与「继续垂钓」按钮重复的提示行");
+});
+
+test("水母高光不画伞缘描边弧线：发光靠柔白径向斑，不出现浮空白圈", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  assert.ok(!src.includes("Math.PI * 1.06, Math.PI * 1.94"),
+    "不应再画那条浮在伞盖外侧、看起来像独立白线的半圆弧");
+  assert.ok(src.includes("顶部一片柔白镜面反光"), "保留贴合伞盖的柔和径向高光");
+});
+
+test("头足类咬钩锁死腕足：卷曲处不随相位漂移，钩柄始终贴触手", () => {
+  const art = { width: 624, height: 934 };
+  const game = Object.create(FishingGame.prototype);
+  game.ctx = stubCtx;
+  const meshes = [];
+  game.drawMeshTriangles = (a, points) => meshes.push(points);
+  for (const phase of [0, 0.9, 2.1, 3.8, 5.5]) {
+    game.drawCephalopodSwim(art, 0, 0, 78, phase, false, 0, 1, true);
+  }
+  const cols = meshes[0][0].length - 1;
+  const row = 9; // rows=10 → v=0.9，腕足卷曲区
+  // 锁定后：腕足区所有顶点在整段相位里完全不动（卷曲处稳稳贴钩柄）。
+  for (let m = 1; m < meshes.length; m += 1) {
+    for (let i = 0; i <= cols; i += 1) {
+      const p = meshes[m][row][i], b = meshes[0][row][i];
+      assert.ok(Math.abs(p.x - b.x) < 1e-9 && Math.abs(p.y - b.y) < 1e-9,
+        `grabLock 第${m}帧腕足顶点(${row},${i})不应漂移`);
+    }
+  }
+  // 非锁定巡游时：腕足确实在动（保证锁死只用于咬钩，不影响正常游动）。
+  const swimMeshes = [];
+  game.drawMeshTriangles = (a, points) => swimMeshes.push(points);
+  game.drawCephalopodSwim(art, 0, 0, 78, 0, false, 0, 1, false);
+  game.drawCephalopodSwim(art, 0, 0, 78, 2.1, false, 0, 1, false);
+  let moved = 0;
+  for (let i = 0; i <= cols; i += 1) {
+    const p = swimMeshes[1][row][i], b = swimMeshes[0][row][i];
+    moved = Math.max(moved, Math.hypot(p.x - b.x, p.y - b.y));
+  }
+  assert.ok(moved > 0.5, `巡游时腕足应摆动（实测 ${moved.toFixed(2)}px）`);
+});
+
+test("头足类网格顶点原点符合 drawMeshTriangles 约定，不会整体偏移半个身位", () => {
+  // drawMeshTriangles 约定 points 是相对贴图左上角的 0..width/0..height，
+  // 调用方已 translate(-w/2,-h/2)。若网格点再减 width/2，整只会偏左上，
+  // 咬钩时腕足就够不到钩柄——这正是曾反复出现的「咬钩距离远」根因。
+  const art = { width: 512, height: 662 };
+  const game = Object.create(FishingGame.prototype);
+  game.ctx = stubCtx;
+  let mesh;
+  game.drawMeshTriangles = (a, points) => { mesh = points; };
+  game.drawCephalopodSwim(art, 0, 0, 220, 1, false, 0, 1, true);
+  const w = 220, h = w * (art.height / art.width);
+  const cols = mesh[0].length - 1;
+  const rows = mesh.length - 1;
+  // 锁定态无位移：左上角≈(0,0)、右下角≈(w,h)。
+  // 容差取一个小身位（呼吸喷缩会让角点微动几 px，但绝不能偏半个身位 ≈ w/2）。
+  const tol = w * 0.08;
+  assert.ok(Math.abs(mesh[0][0].x) < tol && Math.abs(mesh[0][0].y) < tol,
+    `左上角应在原点附近，实际 (${mesh[0][0].x},${mesh[0][0].y})`);
+  assert.ok(Math.abs(mesh[rows][cols].x - w) < tol && Math.abs(mesh[rows][cols].y - h) < tol,
+    `右下角应在 (w,h) 附近，实际 (${mesh[rows][cols].x},${mesh[rows][cols].y})`);
+});
+
+test("头足类网格顶点原点符合 drawMeshTriangles 约定，不会整体偏移半个身位", () => {
+  // drawMeshTriangles 约定 points 是相对贴图左上角的 0..width/0..height，
+  // 调用方已 translate(-w/2,-h/2)。若网格点再减 width/2，整只会偏左上，
+  // 咬钩时腕足就够不到钩柄——这正是曾反复出现的「咬钩距离远」根因。
+  const art = { width: 512, height: 662 };
+  const game = Object.create(FishingGame.prototype);
+  game.ctx = stubCtx;
+  let mesh;
+  game.drawMeshTriangles = (a, points) => { mesh = points; };
+  game.drawCephalopodSwim(art, 0, 0, 220, 1, false, 0, 1, true);
+  const w = 220, h = w * (art.height / art.width);
+  const cols = mesh[0].length - 1;
+  const rows = mesh.length - 1;
+  // 锁定态无位移：左上角≈(0,0)、右下角≈(w,h)。
+  // 容差取一个小身位（呼吸喷缩会让角点微动几 px，但绝不能偏半个身位 ≈ w/2）。
+  const tol = w * 0.08;
+  assert.ok(Math.abs(mesh[0][0].x) < tol && Math.abs(mesh[0][0].y) < tol,
+    `左上角应在原点附近，实际 (${mesh[0][0].x},${mesh[0][0].y})`);
+  assert.ok(Math.abs(mesh[rows][cols].x - w) < tol && Math.abs(mesh[rows][cols].y - h) < tol,
+    `右下角应在 (w,h) 附近，实际 (${mesh[rows][cols].x},${mesh[rows][cols].y})`);
+});
+
+// —— 环视拖动状态机 ——
+
+function inputGame(view) {
+  const game = Object.create(FishingGame.prototype);
+  game.view = view;
+  game.screen = "sea";
+  game.phase = "idle";
+  game.popup = null;
+  game.H = 760;
+  game.viewScale = 1;
+  game.save = { seenLookHint: false };
+  game.persist = noop;
+  game.holding = false;
+  game.down = null;
+  game.lookDown = null;
+  game.dragged = false;
+  game.scrollVel = 0;
+  game.scrollKey = "";
+  // toLogical 用 1:1，测试里直接传逻辑像素。
+  game.toLogical = (x, y) => ({ x, y });
+  game.activate = noop;
+  return game;
+}
+
+test("指针取消/失焦会清干净拖动状态，回到画面不会自己跟着鼠标变", () => {
+  const game = inputGame("under");
+  game.lookX = 0.4;
+  game.down = { x: 30, y: 30 };
+  game.lookDown = { x: 30, y: 30, lookX: 0.4, lookY: 0 };
+  game.dragged = true;
+  game.holding = true;
+  game.scrollVel = 5;
+  game.cancelPointer();
+  assert.equal(game.down, null);
+  assert.equal(game.lookDown, null);
+  assert.equal(game.dragged, false);
+  assert.equal(game.holding, false);
+  assert.equal(game.scrollVel, 0);
+  // 清理后 pointerMove 即使被调用也不响应——这正是"悬浮不再控制视角"。
+  const before = game.lookX;
+  game.pointerMove(300, 30);
+  assert.equal(game.lookX, before, "没有 down 时悬浮不改动视角");
+});
+
+test("水下拖动可连续转圈越过 ±1，水面拖动仍夹在有限区间", () => {
+  const under = inputGame("under");
+  under.lookX = 0.95;
+  under.down = { x: 0, y: 0 };
+  under.lookDown = { x: 0, y: 0, lookX: 0.95, lookY: 0 };
+  under.pointerMove(390, 0); // 右拖一整屏，lookX += 2.4
+  assert.ok(under.lookX >= -1 && under.lookX < 1, "水下取模后仍在规范区间");
+  assert.ok(under.lookX < 0, "越过 +1 后从 -1 侧继续，可一直转圈");
+  assert.equal(under.save.seenLookHint, true, "拖过一次后记录引导已读");
+
+  const above = inputGame("above");
+  above.lookX = 0.5;
+  above.down = { x: 0, y: 0 };
+  above.lookDown = { x: 0, y: 0, lookX: 0.5, lookY: 0 };
+  above.pointerMove(390, 0);
+  assert.equal(above.lookX, 1, "水面竖图不能循环，夹在 +1");
+  above.lookDown = { x: 0, y: 0, lookX: -0.5, lookY: 0 };
+  above.pointerMove(-390, 0);
+  assert.equal(above.lookX, -1, "水面左拖夹在 -1");
+});
+
+test("水面前景随视角平滑淡入淡出：钓鱼朝向不透明，转出后渐隐；水下不显示", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.view = "above";
+  game.lookX = 0;
+  assert.equal(game.showFishingForeground(), true, "钓鱼朝向显示船/人/竿/线/漂");
+  assert.equal(game.fishingForegroundAlpha(), 1, "钓鱼朝向完全不透明");
+  game.lookX = 0.8;
+  assert.equal(game.showFishingForeground(), false, "转到赏景方位隐藏整组前景");
+  assert.equal(game.fishingForegroundAlpha(), 0, "赏景方位 alpha 归零");
+  game.lookX = 0.2; // 过渡带内：半隐，仍要绘制
+  assert.equal(game.showFishingForeground(), true, "过渡带内仍需绘制");
+  const partial = game.fishingForegroundAlpha();
+  assert.ok(partial > 0 && partial < 1, "过渡带内部分透明（渐渐出现/消失）");
+  game.lookX = 2; // 绕一整圈回到钓鱼朝向
+  assert.equal(game.showFishingForeground(), true, "转回来重新显示前景");
+  game.view = "under";
+  game.lookX = 0;
+  assert.equal(game.showFishingForeground(), false, "水下视角没有水面前景");
+  assert.equal(game.fishingForegroundAlpha(), 0, "水下前景 alpha 恒为 0");
+});
+
+test("转视角时近景滑出屏幕一侧：图层内实色，边缘柔化淡出", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  assert.ok(src.includes("fishingForegroundSlide as fgSlide"), "引入前景视差位移计算");
+  assert.ok(src.includes("this.prepareForegroundLayer()"), "前景绘制到独立图层");
+  assert.ok(src.includes("lctx.translate(slide.dx, 0)"), "整组近景随视角水平滑动，不是原地擦除");
+  assert.ok(src.includes('globalCompositeOperation = "destination-in"') && src.includes("FISHING_EDGE_FEATHER"),
+    "屏幕边缘羽化：滑出去时渐渐消失、滑回来时慢慢出现");
+  assert.ok(src.includes("fgAlpha: 1") && src.includes("drawAboveFishing(1, lctx)"),
+    "滑动的前景保持实色，不随视角整体变淡");
+  assert.ok(src.includes("drawAnglerBoat(lctx"), "船身与人一起滑动，不会和鱼竿脱节");
+  assert.ok(src.includes("background: false, overlays: false"), "背景与全局提醒不进图层");
+  assert.ok(src.includes("this.drawSunsetScene({ rod: false, hint, foreground: false })"),
+    "主画布只保留风景与全局提醒");
+
+  const g = Object.create(FishingGame.prototype);
+  g.view = "above";
+  g.lookX = 0.2;
+  assert.ok(g.fishingForegroundAlpha() > 0 && g.fishingForegroundAlpha() < 1,
+    "只有过渡带才走滑动路径，避免整块出现");
+});
+
+test("咬钩/上鱼提醒不受环视朝向影响：钓鱼朝向与赏景朝向使用同一套 HUD 流程", () => {
+  const g = Object.create(FishingGame.prototype);
+  // 提醒的绘制入口在 render 主流程里按 phase 触发，不读 showFishingForeground。
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const bannerLine = src.match(/if \(this\.phase === "bite"\)[^\n]*drawBiteBanner\(\)/);
+  assert.ok(bannerLine, "咬钩横幅由 phase 触发，是全局 HUD");
+  assert.ok(!/drawBiteBanner[^\n]*showFishingForeground/.test(src), "咬钩横幅不能被前景可见性挡住");
+  assert.ok(g, "场景对象可构造");
+});
+
+test("商店三页统一为单面板分组布局：概率 Logo 放在说明行右侧", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const shop = src.slice(src.indexOf("  drawShop() {"), src.indexOf("  shopViewport("));
+
+  // 页签精简为鱼具/道具/外观，共用一条分段轨道；概率不再单独占页。
+  assert.ok(shop.includes('roundRect(ctx, pad, tabY, railW, tabH, 19)'), "三个页签共用一条分段轨道");
+  assert.ok(shop.includes("active ? INK : \"#8a5230\""), "当前页签靠字色与浮起区分，不再四块白胶囊");
+  assert.ok(shop.includes("this.hit(`shop-tab-${tab.id}`"), "页签命中区仍由 id 动态生成");
+  for (const id of ["gear", "item", "skin"]) {
+    assert.ok(shop.includes(`id: "${id}"`), `保留 ${id} 页签定义`);
+  }
+  assert.ok(!shop.includes('id: "odds"'), "概率页签已移除");
+  assert.ok(shop.includes('const hints = {'), "每页共用固定说明行");
+  assert.ok(shop.includes('gear: "升级加数值；换配色请到「外观」页"'), "鱼具说明文案保留");
+  assert.ok(shop.includes("this.shopOddsLogo(logoX, viewY, logoW, 24, this.shopOddsOpen)"),
+    "概率 Logo 落在说明行最右侧");
+  assert.ok(shop.includes("this.drawOddsBubble(viewY + 28, logoX + logoW / 2)"),
+    "冒泡卡从说明行的 Logo 展开");
+  assert.ok(shop.includes('this.hit("shop-odds-info", x, y, w, h)'), "Logo 整块可点");
+  assert.ok(!shop.includes('this.text("概"'), "不再是挤在标题栏的小圆标");
+  assert.ok(!shop.includes("drawShopOdds("), "不再调用概率页");
+  const logo = src.slice(src.indexOf("  shopOddsLogo(x, y, w, h, open) {"), src.indexOf("  shopViewport("));
+  assert.ok(logo.includes('this.text("概率详情"'), "Logo 保留清晰的中文入口文案");
+  assert.ok(logo.includes("roundRect(ctx, x, y, w, h, 8)"), "Logo 改为轻量圆角玻璃标签");
+  assert.ok(!logo.includes("#1b6db3") && !logo.includes('this.text("%"'), "去掉廉价蓝底百分号圆章");
+
+  // 新增的复用组件与三页的内容组织方式。
+  for (const helper of ["shopSurface(", "shopDivider(", "shopSectionTitle(", "shopAction(",
+    "shopColorChip(", "shopOddsLogo(", "shopSkinCard(", "shopSkinGlyph("]) {
+    assert.ok(src.includes(`  ${helper}`), `存在统一组件 ${helper}`);
+  }
+  const gear = src.slice(src.indexOf("  drawShopGear("), src.indexOf("  drawRodPreview("));
+  assert.ok(gear.includes("this.shopSurface(x, py, w, panelH)"), "鱼具页一块面板承载四项装备");
+  assert.ok(!gear.includes("shopPanel(") && !gear.includes("shopButton("), "鱼具页不再堆叠白卡与橙按钮");
+  assert.ok(!gear.includes("升级加数值"), "说明文字已从滚动内容移到固定信息行");
+  assert.ok(gear.includes("this.shopGearIcon(def.id, bx + 18, ry + 24, lv, max)"),
+    "鱼具左侧改为实物徽章，不再是纯文字圆章");
+  assert.ok(!gear.includes("ctx.arc(bx + 17"), "旧的圆形等级徽标已移除");
+  const gearIcon = src.slice(src.indexOf("  shopGearIcon(id, cx, cy, lv, max) {"), src.indexOf("  drawShopGear("));
+  assert.ok(gearIcon.includes("roundRect(ctx, x, y, s, s, 9)"), "徽章为圆角方卡");
+  for (const id of ["rod", "hook", "line"]) {
+    assert.ok(gearIcon.includes(`id === "${id}"`), `${id} 有专属图形`);
+  }
+  assert.ok(gearIcon.includes("FishingGame.lureStyle(lv)"), "假饵徽章沿用等级饵型配色");
+  assert.ok(gear.includes("GEAR_MAX_LEVEL") && !gear.includes("GEAR_COST_COUNT"),
+    "鱼具等级上限来自 progression，不再硬编码 5");
+  assert.ok(src.includes("Lv10 传说星饵"), "假饵 10 级有独立外观，不会卡在 5 级样式");
+  assert.ok(src.includes("  shopEffectLines(") && gear.includes("this.shopEffectLines(def.effect(lv), textW, 10)"),
+    "效果文案按右侧按钮前的可用宽度拆行，不再挤到按钮下");
+  assert.ok(gear.includes("const rowH = 90;"), "行高加大以容纳双行效果文案");
+  assert.ok(gear.includes("const lines = this.shopEffectLines") && gear.includes("li * 12"),
+    "每档效果独占一行位置，进度条不被文字覆盖");
+  assert.ok(gear.includes("`gear-${def.id}`"), "装备升级命中区保留");
+
+  const items = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
+  assert.ok(items.includes("this.shopSurface(") && items.includes("`item-${def.id}`"), "道具页统一布局且保留购买");
+
+  const preview = src.slice(src.indexOf("  drawRodPreview("), src.indexOf("  drawShopSkins("));
+  assert.ok(preview.includes("lineSkin") && preview.includes("floatSkin") && preview.includes("baitSkin"),
+    "外观预览展示竿/线/漂/饵四项配色");
+  assert.ok(!preview.includes("splashSkin"), "水花皮肤已下架，预览不再混进水花配色");
+
+  const skins = src.slice(src.indexOf("  drawShopSkins("), src.indexOf("  drawShopTank("));
+  assert.ok(skins.includes("this.shopSkinCard(") && !skins.includes("shopButton("),
+    "外观改为整张商品卡可选，去掉每格一枚按钮");
+  assert.ok(skins.includes('owned ? "已拥有"'), "已拥有的外观明确写「已拥有」，不再全是「换上」");
+  assert.ok(!skins.includes('has ? "换上"'), "旧的「换上」文案已移除");
+  assert.ok(skins.includes('["rod", "line", "float", "bait"].map('), "外观页展示竿/线/漂/饵四组");
+  assert.ok(!skins.includes('groups.push({ id: "frame"') && !skins.includes("frame-"),
+    "图鉴边框不再出现在外观页");
+  assert.ok(!skins.includes('id: "splash"') && !skins.includes("splash-"),
+    "水花不再出现在外观页");
+  assert.ok(skins.includes("const groupH = 92;") && skins.includes("const cardH = 64;"),
+    "新增一组后压缩分组高度，列表仍不挤压");
+  const glyph = src.slice(src.indexOf("  shopSkinGlyph(kind, skin, x, y, w, h) {"), src.indexOf("  drawShopTank("));
+  for (const kind of ["rod", "line", "float", "bait"]) {
+    assert.ok(glyph.includes(`kind === "${kind}"`), `${kind} 有专属迷你实物图，不再只有色块`);
+  }
+  assert.ok(glyph.includes("ctx.bezierCurveTo(cx + 5.2"), "浮漂改为流线型漂身，不再是单个椭圆");
+  assert.ok(glyph.includes("导环"), "鱼竿有握把纹理与导环，不再是一根斜线");
+  assert.ok(glyph.includes("createRadialGradient(cx, by"), "鱼饵有发光珠体外观");
+  const chip = src.slice(src.indexOf("  shopColorChip(color,"), src.indexOf("  drawShopGear("));
+  assert.ok(chip.includes("const r = Math.min(4, w / 3, h / 3)"), "色章改为圆角矩形，不再是圆形选中点");
+
+  // 冒泡卡保留全部真实概率读数与关闭命中区。
+  const odds = src.slice(src.indexOf("  drawOddsBubble(y,"), src.indexOf("  drawShopSkins("));
+  assert.ok(odds.includes('this.hit("shop-odds-close"'), "点卡片或空白可收起");
+  assert.ok(odds.includes("const tip = clamp(anchorX"), "气泡尖角指向 Logo 而不是固定右上角");
+  assert.ok(odds.includes("oddsSummary(this.save, level)"), "概率数值仍来自运行时公式");
+  assert.ok(odds.includes("s.tiersWithItems[tier.key]") && odds.includes("s.catchWithItems.unhook"),
+    "道具加成与出水风险读数未被删改");
+  assert.ok(odds.includes("s.biteWithItems") && odds.includes("s.fishCountWithItems"),
+    "咬钩率与鱼群数量仍在冒泡里");
+});
+
+test("抽鱼运行时与概率页共用同一套分档稀有加成", () => {
+  const config = fs.readFileSync(path.join(ROOT, "src", "config.js"), "utf8");
+  const odds = fs.readFileSync(path.join(ROOT, "src", "odds.js"), "utf8");
+  const pick = config.slice(config.indexOf("export function pickFish("), config.indexOf("export function fishForSea("));
+  const species = odds.slice(odds.indexOf("export function speciesOdds("), odds.indexOf("export function catchOdds("));
+  for (const src of [pick, species]) {
+    assert.ok(src.includes('fish.tier === "rare"'), "稀有权重单独计算");
+    assert.ok(src.includes('fish.tier === "legend"'), "传说权重单独计算");
+    assert.ok(src.includes('fish.tier === "myth"'), "神话权重单独计算");
+    assert.ok(src.includes("legendBonus") && src.includes("mythBonus"), "传说/神话专属加成同步生效");
+  }
+});
+
+test("商店兑换先二次确认：确认前不扣款，取消与已拥有切换直接生效", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  assert.ok(src.includes("function shopOffer(id, save)"), "购买摘要与执行分开，确认前只描述不扣款");
+  assert.ok(src.includes('this.popup = { type: "shop-buy", action: id, offer, age: 0 }'), "花钱商品先弹确认卡");
+  assert.ok(src.includes('if (id === "shop-buy-yes")'), "只有确认才执行购买");
+  assert.ok(src.includes('if (id === "shop-buy-no")'), "取消关闭弹窗");
+  assert.ok(src.includes("  commitShopAction(id) {") && src.includes("this.commitShopAction(action)"),
+    "真正扣款统一走确认后的入口");
+  const popup = src.slice(src.indexOf("  drawShopBuyPopup() {"), src.indexOf("  /** 退出确认"));
+  assert.ok(popup.includes("this.popupGoldFill(y, h)"), "兑换确认改为与商店一致的暖黄底");
+  assert.ok(popup.includes('this.drawGoldButton("shop-buy-yes"') && popup.includes('this.hit("shop-buy-no"'),
+    "确认与取消都有独立命中区");
+  assert.ok(!popup.includes("offer?.detail") && !popup.includes("本次花费") && !popup.includes("当前 → 兑换后"),
+    "确认卡不再堆砌纯外观说明、花费和余额解释");
+  assert.ok(src.includes("  popupGoldFill(y, h) {"), "暖黄渐变是独立共享组件");
+
+  const g = Object.create(FishingGame.prototype);
+  const save = {
+    coins: 1000,
+    gear: { rod: 0 },
+    items: {},
+    skins: { owned: { rod: ["classic", "bamboo"] }, equipped: { rod: "classic" } },
+    dexOwned: ["classic"],
+    dexFrame: "classic",
+    tank: { decor: [], bgs: ["sand"], bg: "sand" },
+    selected: 1,
+  };
+  const toasts = [];
+  g.save = save;
+  g.persist = noop;
+  g.showToast = (msg) => toasts.push(msg);
+  g.popup = null;
+  g.shopOddsOpen = false;
+
+  g.onShopAction("gear-rod");
+  assert.equal(g.popup?.type, "shop-buy", "点击升级先弹二次确认");
+  assert.equal(save.coins, 1000, "确认前不扣金币");
+  assert.equal(save.gear.rod, 0, "确认前不升级");
+  g.onPopup("shop-buy-yes");
+  assert.equal(g.popup, null, "确认后关闭弹窗");
+  assert.equal(save.coins, 960, "确认后才扣款");
+  assert.equal(save.gear.rod, 1, "确认后才升级");
+
+  g.onShopAction("item-attract");
+  assert.equal(g.popup?.type, "shop-buy", "道具购买也要确认");
+  assert.equal(save.coins, 960);
+  g.onPopup("shop-buy-no");
+  assert.equal(g.popup, null, "取消后关闭弹窗");
+  assert.equal(save.coins, 960, "取消不扣款");
+  assert.equal(save.items.attract, undefined, "取消不发货");
+
+  g.onShopAction("skin-rod:bamboo");
+  assert.equal(g.popup, null, "已拥有的外观是切换，不需要购买确认");
+  assert.equal(save.skins.equipped.rod, "bamboo", "点击后直接换上");
+
+  save.coins = 10;
+  toasts.length = 0;
+  g.onShopAction("gear-rod");
+  assert.equal(g.popup, null, "金币不够时不弹确认卡");
+  assert.ok(toasts.some((m) => m.includes("金币不够")), "金币不够给出明确提示");
+  assert.equal(save.gear.rod, 1, "金币不够不升级");
+});
+
+test("图鉴海域筛选：计数改为与外层卡片同边距的圆角胶囊", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const tabs = src.slice(src.indexOf("  drawDexTabs(y, h) {"), src.indexOf("  drawDexGrid("));
+  assert.ok(tabs.includes("const badgePad = 6;"), "计数胶囊与外层卡片共用 6px 内边距");
+  assert.ok(tabs.includes("const badgeX = x + badgePad;") && tabs.includes("const badgeW = tabW - badgePad * 2;"),
+    "左右边距一致，不再出现圆形标记偏出卡片");
+  assert.ok(tabs.includes("roundRect(ctx, badgeX, badgeY, badgeW, badgeH, 6)"), "计数改为圆角矩形胶囊");
+  assert.ok(tabs.includes('this.text(label, badgeX + badgeW / 2'), "计数文字在胶囊内居中");
+  assert.ok(!tabs.includes("ctx.arc(dx") && !tabs.includes("dotY"), "移除突兀的圆形选中点与旧坐标");
+});
+
+test("系统弹窗统一蓝色底：断装备、退出确认、通关都共用一套蓝色", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const helper = src.slice(src.indexOf("  popupBlueFill(y, h) {"), src.indexOf("  drawPopup() {"));
+  assert.ok(helper.includes('addColorStop(0, "#2172c4")'), "共享蓝色渐变采样自成功弹窗贴图");
+  const snap = src.slice(src.indexOf("  drawSnapPopup() {"), src.indexOf("  /** 退出确认"));
+  const exit = src.slice(src.indexOf("  drawExitPopup() {"), src.indexOf("  /** 通关专属特效"));
+  assert.ok(snap.includes("this.popupBlueFill(y, h)"), "断装备卡换为统一蓝底");
+  assert.ok(exit.includes("this.popupBlueFill(y, h)"), "退出确认换为统一蓝底");
+  assert.ok(!snap.includes("#ffb36b") && !snap.includes("#b34b74"), "不再用橙红渐变");
+  assert.ok(snap.includes("rgba(255,255,255,0.2)"), "断装备信息区改为浅色托底");
+  assert.ok(exit.includes("rgba(255,255,255,0.2)"), "退出确认信息区改为浅色托底");
+  const clear = src.slice(src.indexOf("  drawClear(popup, x, y, w, h) {"), src.indexOf("  drawPopupFish(fish"));
+  assert.ok(clear.includes("rgba(255,255,255,0.26)"), "通关解锁条也改为浅色");
 });

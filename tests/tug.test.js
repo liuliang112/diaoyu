@@ -81,8 +81,8 @@ test("出水区每帧随机：可能上鱼，也可能脱钩，位置不固定",
 test("装备与道具降低脱钩率、提高上鱼率", () => {
   const bare = tugProfile(byId("shark"), 1, gearEffects({}));
   const geared = tugProfile(byId("shark"), 1, {
-    escapeResist: gearEffects({ gear: { hook: 5, line: 5, rod: 5 } }).escapeResist + 0.4,
-    catchBoost: gearEffects({ gear: { lure: 5 } }).catchBoost + 0.52,
+    escapeResist: gearEffects({ gear: { hook: 10, line: 10, rod: 10 } }).escapeResist + 0.4,
+    catchBoost: gearEffects({ gear: { lure: 10 } }).catchBoost + 0.52,
   });
   assert.ok(geared.unhook < bare.unhook, "装备应降低脱钩概率");
   assert.ok(geared.land > bare.land, "道具应提高上鱼概率");

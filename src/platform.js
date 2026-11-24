@@ -31,6 +31,12 @@ export const platform = {
     }
   },
 
+  /** 离屏画布：浏览器用 DOM canvas，微信小游戏必须用 wx.createCanvas()。 */
+  createCanvas() {
+    if (isWeChat && wx.createCanvas) return wx.createCanvas();
+    return document.createElement("canvas");
+  },
+
   vibrate(kind) {
     const type = kind === "heavy" || kind === "medium" ? kind : "light";
     try {

@@ -56,6 +56,222 @@ export function panoramaFrame(lookX, lookY, imageW, imageH, viewW, viewH, zoom =
   };
 }
 
+/**
+ * 360° 环视滚动：把一张宽幅全景带按 cover 缩放后铺满竖屏，lookX(-1..1) 决定横向
+ * 滚动位置，可整圈循环。返回绘制所需的 { scale, dw, dh, ox, oy, period }。
+ *
+ * 与 panoramaFrame 的区别：这里允许整幅图横向循环平铺（ox 可跨过整张图宽），
+ * 让拖动能真正"转一圈"看到全部风景，而不是被 slackX 限制在窄幅平移里。
+ * 纵向始终 cover 居中，不做球面卷曲——AI 插画不是球面纹理，卷曲会让倒影倒挂。
+ */
+export function panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom = 1.06, phase = 0) {
+  const scale = Math.max(viewW / imageW, viewH / imageH) * zoom;
+  const dw = imageW * scale;
+  const dh = imageH * scale;
+  // 一个完整周期 = 整幅图宽；lookX 从 -1 到 1 对应滚过一整圈。
+  const period = dw;
+  // phase 只平移画面相位（不改变环视手感/角度），让默认视角构图落在理想的落日位置。
+  const ox = -(lookX + 1 + phase) * 0.5 * period;
+  const oy = (viewH - dh) / 2;
+  return { scale, dw, dh, ox, oy, period, degree: Math.round(((lookX + 1) * 0.5) * 360) };
+}
+
+/**
+ * 环视世界：把水下场景当作一条横向循环的世界带，lookX(-1..1) 决定相机在环上的位置。
+ * 世界宽度取屏幕的 LOOK_WORLD_FACTOR 倍——比视野宽，所以不同朝向能看到不同的鱼，
+ * 转满一圈（lookX 从 -1 到 1）恰好回到原点，无缝循环。
+ */
+export const LOOK_WORLD_FACTOR = 2.6;
+
+export function lookWorldWidth(viewW, factor = LOOK_WORLD_FACTOR) {
+  return viewW * factor;
+}
+
+/** lookX → 相机在世界带上的横向位置。lookX=-1 在环起点，lookX=1 绕一圈回到起点。 */
+export function lookCameraX(lookX, viewW, factor = LOOK_WORLD_FACTOR) {
+  const worldW = lookWorldWidth(viewW, factor);
+  const p = clamp((lookX + 1) * 0.5, 0, 1);
+  return p * worldW;
+}
+
+/**
+ * 世界 x 投影到屏幕 x。结果可能落在屏幕外（甚至为负），由调用方用 lookVisible 判断要不要画。
+ * 用最短环形距离，保证鱼从视野一侧游出后从另一侧绕回，而不是突然跳过半个世界。
+ */
+export function lookProjectX(worldX, cameraX, worldW, viewW) {
+  let dx = ((worldX - cameraX) % worldW + worldW) % worldW; // [0, worldW)
+  if (dx > worldW / 2) dx -= worldW;                        // [-worldW/2, worldW/2)
+  return viewW / 2 + dx;
+}
+
+/** 投影后的屏幕 x 是否落在视野内（margin 让鱼在出屏前就开始画，游入不突兀）。 */
+export function lookVisible(screenX, viewW, margin = 120) {
+  return screenX >= -margin && screenX <= viewW + margin;
+}
+
+/** 环形世界里的两点最短距离，供"鱼群分散度""声呐选目标"等使用。 */
+export function lookWorldDist(ax, bx, worldW) {
+  let d = Math.abs(ax - bx) % worldW;
+  if (d > worldW / 2) d = worldW - d;
+  return d;
+}
+
+/**
+ * 把连续累加的环视角度折回 [-1, 1) 的规范区间。
+ * lookX=-1 与 lookX=1 是同一朝向（整圈循环）；取模后越过 1 会从 -1 继续，
+ * 所以拖动能一直转圈、不会在边界卡住，且视觉无缝（两端是同一画面）。
+ */
+export function wrapLookX(value) {
+  return ((((value + 1) % 2) + 2) % 2) - 1;
+}
+
+/**
+ * 钓鱼朝向的容差（lookX 单位，整圈跨度 2）。lookX=0 是正前方钓鱼位（浮漂所在方位），
+ * 玩家略微晃动视角仍算"在钓鱼"；转出这个范围就进入纯赏景视角。
+ * 0.16 ≈ 29°，对应拖动约 26px（W=390, dx/W*2.4）才切换，避免轻微手抖误触。
+ */
+export const FISHING_VIEW_SPAN = 0.16;
+
+/**
+ * 前景滑出视野的过渡带（lookX 单位，整圈跨度 2）。
+ * 偏离钓鱼朝向 <= FULL 时前景停在原位；>= EMPTY 时已完全滑出屏幕；
+ * 中间近景以比背景更快的速度横向移动，这才是转头时的视差。
+ * 0.04≈7° 开始滑动、0.30≈54° 完全出画，拖动约 42px 完成滑入/滑出（W=390）。
+ * 罗盘上钓鱼位是 180°，所以读数到约 126°/234° 时船就该从屏幕一侧消失。
+ */
+export const FISHING_FADE_FULL = 0.04;
+export const FISHING_FADE_EMPTY = 0.30;
+/** 前景滑过屏幕边缘时的柔化宽度（逻辑像素）：渐渐消失，而不是硬切。 */
+export const FISHING_EDGE_FEATHER = 30;
+
+/**
+ * 前景"是否还在视野里"的进度 0~1：只用于绘制入口判断和过渡带取值，
+ * 不再当作整体透明度——近景是滑出屏幕的，不是在原地把整块变淡。
+ * 咬钩/上鱼提醒不读这个值——它们是全局 HUD，任何朝向都要照常弹出。
+ */
+export function fishingForegroundAlpha(lookX, full = FISHING_FADE_FULL, empty = FISHING_FADE_EMPTY) {
+  const d = Math.abs(wrapLookX(lookX));
+  if (d <= full) return 1;
+  if (d >= empty) return 0;
+  const t = (d - full) / (empty - full); // 0..1
+  return 1 - t * t * (3 - 2 * t);        // smoothstep：两端速度为 0
+}
+
+/**
+ * 当前视角是否还需要绘制前景。完全滑出（alpha=0）时跳过，省去离屏绘制开销。
+ */
+export function fishingForegroundVisible(lookX) {
+  return fishingForegroundAlpha(lookX) > 0;
+}
+
+/**
+ * 前景的水平位移：镜头右转（lookX>0）时船向左滑出，左转则向右滑出。
+ * 位移幅度大于背景滚动，近景走得更快的视差让画面像真的在转头；
+ * 转回去时前景沿同一侧慢慢滑回屏幕。位移对 lookX 保持线性，与背景滚动同步：
+ * smoothstep/easeOut 这类两端变速曲线会让船在过渡带开头几乎不动、随后又窜一下，
+ * 看着像中途卡住；线性滑动配屏幕边缘羽化，既有视差又不会停顿。
+ */
+export function fishingForegroundSlide(
+  lookX,
+  viewW = 390,
+  full = FISHING_FADE_FULL,
+  empty = FISHING_FADE_EMPTY,
+) {
+  const x = wrapLookX(lookX);
+  const dir = x >= 0 ? 1 : -1;
+  const d = Math.abs(x);
+  if (d <= full) return { dx: 0, progress: 0, dir };
+  const t = clamp((d - full) / (empty - full), 0, 1);
+  const progress = t; // 线性：与背景同步，某处停住/突然窜出都来自变速曲线
+  const raw = -dir * progress * viewW * 1.05;
+  // wrapLookX 的浮点尾数可能让阈值边界算出极小位移，直接归零避免方向抖动。
+  return { dx: Math.abs(raw) < 1e-6 ? 0 : raw, progress, dir };
+}
+
+/**
+ * 水面 360° 环视锚点：太阳与海平线在全景带上的归一化位置（按 pano_above.jpg 实测）。
+ * 太阳是一个亮圆盘，海平线是海天交界，二者都随 lookX 一起滚动。
+ */
+export const ABOVE_ANCHOR = {
+  sun: { x: 0.503, y: 0.475 },
+  horizon: 0.68,
+};
+
+/**
+ * 水面全景的落日/海平线投影：与 panoramaScroll 用同一套偏移，保证天空里的太阳
+ * 与它下方的水面波光在转头时始终对齐。前景人物/钓竿是玩家焦点，固定不动，
+ * 不在这里计算——由调用方按固定屏幕位置绘制。
+ */
+// 默认相位：lookX=0 时把太阳挪到画面右侧约 3/4 处，还原首页设计稿的落日构图。
+export const ABOVE_PHASE = -0.39;
+
+export function aboveSceneFrame(lookX, imageW, imageH, viewW, viewH, zoom = 1.06) {
+  const f = panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom, ABOVE_PHASE);
+  const wrapPano = (x) => ((x % f.period) + f.period) % f.period;
+  const sunX = wrapPano(ABOVE_ANCHOR.sun.x * f.dw + f.ox);
+  const horizonY = ABOVE_ANCHOR.horizon * f.dh + f.oy;
+  return {
+    ...f,
+    sun: { x: sunX, y: ABOVE_ANCHOR.sun.y * f.dh + f.oy },
+    horizonY,
+    // 太阳滚出视野时给一个固定兜底，避免抛竿落点跳到屏幕边缘外。
+    sunOnScreen: sunX >= 0 && sunX <= viewW,
+  };
+}
+
+/**
+ * 水面环视的中景楼船：绑定到全景世界带的某个方位，转头时随背景一起滚动，
+ * 只在接近该方位时进入视野（两侧淡入淡出），不会常驻、也不碰固定的前景人物/船。
+ * 太阳在归一化 0.503，楼船放在 0.80（约背对夕阳的一侧），默认视角看不到，
+ * 转到那一侧才出现，符合"某些角度才看到楼船"的体验。
+ */
+export const HOUSEBOAT_ANCHOR = 0.778;
+
+/**
+ * 计算楼船在屏幕上的 x 与可见度。
+ * 用与 background 同一套 f.ox/period 映射，保证楼船和它脚下的海水同步滚动、不漂移。
+ * 返回 null 表示该方位尚未（或已经）转进视野。
+ */
+export function houseboatPlacement(frame, viewW, width = 120) {
+  const { ox = 0, period = 1 } = frame || {};
+  if (!period) return null;
+  const raw = HOUSEBOAT_ANCHOR * period + ox;
+  // 平铺三份，取离视野最近的那一份（与背景 drawImage 的 k=-1..1 一致）。
+  let x = raw;
+  while (x < -viewW - width) x += period;
+  while (x > viewW + width) x -= period;
+  if (x < -width || x > viewW + width) return null;
+  // 边缘淡入淡出：完全在画面内 alpha=1，靠近两侧逐步淡出，避免突然弹出/消失。
+  const fade = Math.min(width * 0.6, viewW * 0.18);
+  let alpha = 1;
+  if (x < fade) alpha = clamp(x / fade, 0, 1);
+  else if (x > viewW - fade) alpha = clamp((viewW - x) / fade, 0, 1);
+  return { x, alpha };
+}
+
+/**
+ * 固定前景（钓鱼人+完整木船）在竖屏里的构图：居中偏左，船底压在水面线上形成吃水感，
+ * 不随 lookX 移动。surfaceY 为水平面 y，船身下缘沉到水面稍下方，看起来是浮在水上。
+ */
+export function anglerForeground(viewW, viewH, artW, artH, surfaceY = null, sink = 0) {
+  const w = viewW * 0.74;
+  const h = w * (artH / Math.max(1, artW));
+  const x = (viewW - w) / 2 - viewW * 0.07;
+  // 船底（图内约 0.99h 处）对齐到水面线稍下方，做出浮在水面的吃水感。
+  // sink>0 时整船下沉（复刻首页"船只在画面底部、只露上半身"的近景透视），
+  // 让远海鱼跃在视觉上离船更远；握点/脸/船头同步下沉，保证竿和线仍连在船上。
+  const waterY = surfaceY ?? viewH * 0.80;
+  const y = waterY + h * 0.02 - h * 0.99 + sink;
+  // 手与脸在前景图里的归一化位置（按首页同款 Q 版男孩抠图实测：右手搭船沿、脸在头部）。
+  return {
+    x, y, w, h, sink,
+    waterY: waterY + sink,
+    hand: { x: x + w * 0.545, y: y + h * 0.72 },
+    face: { x: x + w * 0.42, y: y + h * 0.30 },
+    bowX: x + w * 0.97, // 船头（右端），鱼漂落点放在它右前方，避免与人物重叠
+  };
+}
+
 const easeInOut = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
 const easeOut = (x) => 1 - Math.pow(1 - x, 3);
 
@@ -175,6 +391,46 @@ export function swingLineOffset(p) {
   const x = -Math.cos(angle) * lineLen * 0.9;
   const y = -Math.sin(angle) * lineLen * 0.9 + (1 - energy) * 16;
   return { x, y, energy, slack: (1 - energy) * 20 };
+}
+
+/**
+ * 抛竿时握竿手（手腕/前臂）相对静止握点的小幅位移。
+ *
+ * 真实抛竿不是竿绕固定点自转：后仰蓄力时手腕向后下方沉、把竿"压"在肩后；
+ * 爆发前挥时手腕向前上方送、带着竿梢划过头顶；收势后回到原位。
+ * 背景人物是烘焙在图里的静态像，无法单独驱动手臂，这里用握点的小幅平移+
+ * 竿角的大幅旋转叠加，近似出"人在挥竿"的观感。位移刻意控制在半臂以内，
+ * 避免握把离开原画手部太远而露出破绽。
+ * 返回 { x, y }（逻辑像素），p 为挥竿进度 0..1。
+ */
+export function castHandOffset(p) {
+  const pp = clamp(p, 0, 1);
+  const pose = introPose(pp);
+  // wind<0 表示后仰蓄力：手向后（+x 是画面右，人物在左下、竿指右上，故向后为 -x）、向下（+y）。
+  // release>0 表示前挥：手向前上方送。
+  const wind = Math.max(0, -pose.wind);
+  const release = pose.release;
+  // 蓄力：向后 10px、下沉 8px。
+  const bx = -10 * wind;
+  const by = 8 * wind;
+  // 前挥：向前 16px、抬升 12px，顶点最强。
+  const fx = 16 * release;
+  const fy = -12 * release;
+  // 收势（p>CAST_RELEASE）：release 保持 1，需要衰减回 0，避免手一直停在前方。
+  if (pp > CAST_RELEASE) {
+    const k = clamp((pp - CAST_RELEASE) / (1 - CAST_RELEASE), 0, 1);
+    const e = easeOut(k);
+    return { x: (bx + fx) * (1 - e), y: (by + fy) * (1 - e) };
+  }
+  return { x: bx + fx, y: by + fy };
+}
+
+/** 出手瞬间鱼线被甩直时的"线鸣"强度包络：顶点前迅速涨起、出手后快速衰减。 */
+export function castLineSing(p) {
+  const pp = clamp(p, 0, 1);
+  const d = Math.abs(pp - CAST_RELEASE);
+  // 只在顶点前后 0.16 的窗口内可见，峰值 1。
+  return clamp(1 - d / 0.16, 0, 1);
 }
 
 /**
@@ -302,16 +558,21 @@ const CREATURE_GRABS = {
   coralqueen: { x: 0.84, y: 0.54, gap: 0, color: "#ffd7a2" },    // 向画面右侧伸出的手
   kraken: { x: 0.85, y: 0.55, gap: 0, color: "#7456cb" },        // 头侧向上卷的触手
   abyssdemon: { x: 0.66, y: 0.68, gap: 0, color: "#9dbde6" },    // 下方卷曲的触须
-  // 水母：伞帽在上、正中垂下一束触手，钩柄落在触手中上段，钩尖自然垂在下方。
-  jellyfish: { x: 0.50, y: 0.72, gap: 0, color: "#c9a6ff" },
-  crownjelly: { x: 0.50, y: 0.72, gap: 0, color: "#8f7fe0" },
-  glowjelly: { x: 0.50, y: 0.72, gap: 0, color: "#6fe3e0" },
-  siphonophore: { x: 0.50, y: 0.72, gap: 0, color: "#d18fb0" },
-  vampire: { x: 0.50, y: 0.72, gap: 0, color: "#b07fd0" },
-  dumbo: { x: 0.50, y: 0.70, gap: 0, color: "#b9a0e8" },
-  // 乌贼：右侧那条横向伸展的腕足中下段；章鱼：右侧上举的卷腕（像伸手拎钩）。
-  squid: { x: 0.82, y: 0.63, gap: 0, color: "#c58fd6" },
-  octopus: { x: 0.86, y: 0.40, gap: 0, color: "#9a6fd8" },
+  // 水母类：锚点是"钩柄(挂线环)"落点。钩身会再垂下约 0.2 个图高，
+  // 所以锚点要在伞帽下缘(0.54)【以下】的触手上——线才不会穿过伞盖，
+  // 钩尖又正好垂在触手中段被卷住。头足类腕足比例不同，仍按各自腕足高度量取。
+  // 锚点是"钩柄落点"：鱼线从上方连到钩柄，若锚点落在伞帽高度，线就会穿过伞盖。
+  // 下移到触手根部（伞帽下缘 0.54 以下），钩子垂在触手中，线只到触手不穿伞。
+  jellyfish: { x: 0.50, y: 0.68, gap: 0, color: "#c9a6ff" },
+  crownjelly: { x: 0.50, y: 0.68, gap: 0, color: "#8f7fe0" },
+  glowjelly: { x: 0.50, y: 0.68, gap: 0, color: "#6fe3e0" },
+  siphonophore: { x: 0.50, y: 0.68, gap: 0, color: "#d18fb0" },
+  vampire: { x: 0.50, y: 0.62, gap: 0, color: "#b07fd0" },
+  dumbo: { x: 0.50, y: 0.60, gap: 0, color: "#b9a0e8" },
+  // 乌贼腕足更长（图高比水母大），钩身占比小，锚点落在腕足中上段 0.64。
+  squid: { x: 0.50, y: 0.64, gap: 0, color: "#c58fd6" },
+  // 章鱼正中 x=0.5 是两条腕足间的空隙，故用紧邻中轴、落在右内侧腕足上的 0.56。
+  octopus: { x: 0.56, y: 0.58, gap: 0, color: "#9a6fd8" },
 };
 
 /** 是否为"用手拎钩"（身体不该大幅倾斜）的生物。 */
@@ -468,7 +729,7 @@ const CREATURE_MOUTHS = {
   jellyfish: { x: 0.50, y: 0.40 },
   crownjelly: { x: 0.50, y: 0.40 },
   glowjelly: { x: 0.50, y: 0.40 },
-  squid: { x: 0.50, y: 0.52 },
+  squid: { x: 0.50, y: 0.34 }, // 新长腕足贴图：笑脸嘴在 v≈0.34
   octopus: { x: 0.50, y: 0.55 },
   // 正面圆脸生物：嘴在脸中央偏下，锚点必须落在嘴上，
   // 否则钩尖会扎在眼睛上方的"后背"。按各贴图实测。
@@ -589,6 +850,12 @@ export function reelFishOrientation(faceRight, colorKey = "") {
 }
 
 /**
+ * 首页设计稿里水天交界（海平线）的 y 坐标（设计稿基准 1122×1920）。
+ * 鱼跃的水花落点必须贴着它；早先用 1125 会让落点浮在海平线上方的半空。
+ */
+export const HOME_JUMP_SURFACE_Y = 1190;
+
+/**
  * 能否作为「跃出水面」的主角：侧身鱼、有鱼尾的传说精灵和海龙。
  * 海龟、寄居蟹、海星、贝壳、水母这些不适合在空中翻跃，一律排除。
  */
@@ -624,6 +891,30 @@ export function jumpPose(t, { x = 0, y = 0, span = 120, height = 70, dir = 1 } =
     climb,
     headRight: dir > 0,
   };
+}
+
+/**
+ * 水母脉冲：模拟真实水母「伞缘快速收缩喷水→向上窜，伞缓慢舒张→缓缓下沉」的非对称节奏。
+ * 返回 { thrust, rise }：
+ *   thrust 0..1 喷水推进强度（收缩相陡、舒张相缓），供水平速度与伞帽收缩用；
+ *   rise   -1..1 相对基准的纵向位移，正值在上——快升慢降，净效果是脉冲式上浮/下沉。
+ * 用平滑分段而非硬折线，避免动画抖动。
+ */
+export function jellyPulse(phase) {
+  const p = ((phase / (Math.PI * 2)) % 1 + 1) % 1;   // 归一到 0..1
+  // 0~0.28 快速收缩（上升），0.28~1 缓慢舒张（下沉）
+  const contractEnd = 0.28;
+  let contraction;
+  if (p < contractEnd) {
+    const t = p / contractEnd;             // 0..1
+    contraction = Math.sin(t * Math.PI * 0.5);       // 0→1，快速收紧
+  } else {
+    const t = (p - contractEnd) / (1 - contractEnd); // 0..1
+    contraction = Math.cos(t * Math.PI * 0.5);       // 1→0，缓慢舒张
+  }
+  // rise 与收缩同步：收到位时升到顶，舒张时缓缓落回。
+  const rise = contraction * 2 - 1;
+  return { thrust: contraction, rise };
 }
 
 /** 贴着海床生活的底栖生物：不在水层里飘，画的时候脚/身体下缘压在泥面上。 */
@@ -681,15 +972,31 @@ export function aquariumSwimmers(list, box, time) {
     }
     const dir = rnd(2) > 0.48 ? 1 : -1;
     const span = box.w + width * 2.6;
-    const pause = Math.sin(time * (0.05 + rnd(3) * 0.09) + seed * 9) * span * 0.14;
-    const travel = ((time * speed + seed * span + pause) % span + span) % span;
-    const x = dir > 0
-      ? box.x - width * 1.3 + travel
-      : box.x + box.w + width * 1.3 - travel;
     const lane = 0.14 + rnd(4) * 0.68;
-    const wander = Math.sin(time * (0.1 + rnd(5) * 0.15) + seed * 13) * (16 + rnd(6) * 30);
-    const y = clamp(box.y + box.h * lane + wander, box.y + 18, box.y + box.h - 30);
-    return { def, x, y, dir, width, bottom: false, phase };
+    let x;
+    let y;
+    let jellyLean = 0;
+    if (isJelly(def.colorKey)) {
+      // 水母：主漂移很慢，喷水脉冲给一段有界的前冲，竖向跟着快升慢降的呼吸走。
+      // 没有积分状态也能保持飘逸：cos 的积分天然是"冲一下—滑回来"的闭合轨迹。
+      const jp = jellyPulse(time * 1.25 + seed * 10);
+      const jet = Math.max(0, (jp.thrust - 0.32) / 0.68);
+      const current = Math.sin(time * 0.43 + seed * 17) * 0.20
+        + Math.sin(time * 0.17 + seed * 7) * 0.13;
+      const dart = Math.cos(time * 1.25 + seed * 10) * span * 0.025;
+      const travel = ((time * speed * (0.58 + current) + seed * span + dart) % span + span) % span;
+      x = dir > 0 ? box.x - width * 1.3 + travel : box.x + box.w + width * 1.3 - travel;
+      const wander = Math.sin(time * (0.10 + rnd(5) * 0.15) + seed * 13) * (10 + rnd(6) * 18);
+      y = clamp(box.y + box.h * lane + wander - jp.rise * 13, box.y + 18, box.y + box.h - 30);
+      jellyLean = clamp(dir * (0.18 + jet * 0.62 + current) * 0.12, -0.16, 0.16);
+    } else {
+      const pause = Math.sin(time * (0.05 + rnd(3) * 0.09) + seed * 9) * span * 0.14;
+      const travel = ((time * speed + seed * span + pause) % span + span) % span;
+      x = dir > 0 ? box.x - width * 1.3 + travel : box.x + box.w + width * 1.3 - travel;
+      const wander = Math.sin(time * (0.1 + rnd(5) * 0.15) + seed * 13) * (16 + rnd(6) * 30);
+      y = clamp(box.y + box.h * lane + wander, box.y + 18, box.y + box.h - 30);
+    }
+    return { def, x, y, dir, width, bottom: false, phase, jellyLean };
   });
 }
 

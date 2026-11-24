@@ -1,6 +1,22 @@
 const TIER_NAME = { small: "小鱼", mid: "中型鱼", rare: "稀有鱼", legend: "传说", myth: "神话" };
 
 /**
+ * 面向玩家的稀有度分类标记。五档：普通 / 高级 / 稀有 / 传说 / 神话。
+ * 和内部 tierName（用于收线手感/旧文案）解耦：手感逻辑读 tierName，
+ * 图鉴/水族馆的徽章与分类文字读 tierLabel。
+ */
+export const TIER_LABEL = { small: "普通", mid: "高级", rare: "稀有", legend: "传说", myth: "神话" };
+
+/** 五档稀有度的统一配色，徽章/文字/边框共用，保证各界面一致。 */
+export const TIER_COLORS = {
+  small:  { main: "#6fbf73", soft: "#e4f5e6" },
+  mid:    { main: "#3fa9d8", soft: "#e0f2fb" },
+  rare:   { main: "#ef9a24", soft: "#fff1dc" },
+  legend: { main: "#b45cd6", soft: "#f3e4fb" },
+  myth:   { main: "#e0489c", soft: "#fde4f1" },
+};
+
+/**
  * 体型分级按「现实成体大小」划分，和稀有度解耦：
  * 稀有只代表难钓，不代表一定更大（叶海龙、深渊狮子鱼都是稀有但体型不大）。
  * 区间同时约束展示宽度，避免同一海域里小鱼比鲸还宽。
@@ -48,6 +64,7 @@ const F = (id, name, tier, coins, sea, depth, weight, opts = {}) => {
     id, name, coins, sea, depth, weight,
     tier,
     tierName: TIER_NAME[tier] || "小鱼",
+    tierLabel: TIER_LABEL[tier] || "普通",
     colorKey: opts.art || `fish_${id}`,
     silKey: `${id}_blur`,
     faceRight: opts.faceRight ?? true,
@@ -224,10 +241,14 @@ export function pickFish(level, bonus = {}) {
   const def = levelDef(level);
   const pool = fishForSea(def.sea);
   const rareBonus = Math.max(0, Number(bonus.rareBonus) || 0);
+  const legendBonus = Math.max(0, Number(bonus.legendBonus) || 0);
+  const mythBonus = Math.max(0, Number(bonus.mythBonus) || 0);
   const midBonus = Math.max(0, Number(bonus.midBonus) || 0);
   const weights = pool.map((fish) => {
     let weight = effectiveWeight(fish, def.progress);
-    if (isHighWeight(fish.tier)) weight *= 1 + rareBonus;
+    if (fish.tier === "rare") weight *= 1 + rareBonus;
+    else if (fish.tier === "legend") weight *= 1 + rareBonus + legendBonus;
+    else if (fish.tier === "myth") weight *= 1 + rareBonus + mythBonus;
     else if (fish.tier === "mid") weight *= 1 + midBonus;
     return weight;
   });
@@ -302,6 +323,10 @@ export const TEXTURE_FILES = {
   bg_abyss: "res/textures/bg/bg_abyss.jpg",
   bg_glow: "res/textures/bg/bg_glow.jpg",
   bg_sunset: "res/textures/bg/bg_sunset.jpg",
+  pano_under: "res/textures/bg/pano_under.jpg", // 水下 360° 环视宽幅全景带
+  pano_above: "res/textures/bg/pano_above.jpg", // 水面 360° 环视宽幅全景带（落日海湾，左右无缝）
+  houseboat: "res/textures/bg/houseboat.png", // 水面环视中景楼船：绑定全景方位，只在特定角度进入视野
+  angler: "res/textures/bg/angler.png", // 水面环视固定在前景的钓鱼人+小船（透明抠图）
   bg_home_design: "res/textures/bg/bg_home_design.jpg",
   panel_popup: "res/textures/ui/panel_popup.jpg",
   home_coin_patch: "res/textures/ui/home_coin_patch.png",
