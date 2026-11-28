@@ -10,7 +10,9 @@
     "build:wechat": "node scripts/build-wechat.mjs"
   },
   "devDependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "esbuild": "^0.27.0",
+    "sharp": "^0.35.5",
     "vite": "^7.2.2"
   }
 }

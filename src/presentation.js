@@ -71,7 +71,10 @@ export function panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom = 1.06,
   // 一个完整周期 = 整幅图宽；lookX 从 -1 到 1 对应滚过一整圈。
   const period = dw;
   // phase 只平移画面相位（不改变环视手感/角度），让默认视角构图落在理想的落日位置。
-  const ox = -(lookX + 1 + phase) * 0.5 * period;
+  // 贴图是横向循环的，ox 必须取模到 [0, period)：否则像水面这种负相位会让极端
+  // 视角的 ox 超过一个周期，三份平铺整体右移，屏幕左侧露出兜底渐变（一条硬边）。
+  const rawOx = -(lookX + 1 + phase) * 0.5 * period;
+  const ox = ((rawOx % period) + period) % period;
   const oy = (viewH - dh) / 2;
   return { scale, dw, dh, ox, oy, period, degree: Math.round(((lookX + 1) * 0.5) * 360) };
 }
@@ -192,8 +195,12 @@ export function fishingForegroundSlide(
  * 水面 360° 环视锚点：太阳与海平线在全景带上的归一化位置（按 pano_above.jpg 实测）。
  * 太阳是一个亮圆盘，海平线是海天交界，二者都随 lookX 一起滚动。
  */
+/** 水面全景的循环切点：绘制时从这一列开始卷绕，接缝留在图片内部，避开 JPEG 边缘块效应。 */
+export const ABOVE_PANO_CUT = 1791;
+
 export const ABOVE_ANCHOR = {
-  sun: { x: 0.503, y: 0.475 },
+  // pano_above_v2.png 在 x=1791 处卷绕成环，锚点随画面左移 1791/2048（取模）。
+  sun: { x: 0.62852, y: 0.475 },
   horizon: 0.68,
 };
 
@@ -203,7 +210,8 @@ export const ABOVE_ANCHOR = {
  * 不在这里计算——由调用方按固定屏幕位置绘制。
  */
 // 默认相位：lookX=0 时把太阳挪到画面右侧约 3/4 处，还原首页设计稿的落日构图。
-export const ABOVE_PHASE = -0.39;
+// 卷绕切点 x=1791/2048：相位减去 2*1791/2048，保证默认视角里太阳/云层位置不变。
+export const ABOVE_PHASE = -2.13867;
 
 export function aboveSceneFrame(lookX, imageW, imageH, viewW, viewH, zoom = 1.06) {
   const f = panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom, ABOVE_PHASE);
@@ -221,32 +229,30 @@ export function aboveSceneFrame(lookX, imageW, imageH, viewW, viewH, zoom = 1.06
 
 /**
  * 水面环视的中景楼船：绑定到全景世界带的某个方位，转头时随背景一起滚动，
- * 只在接近该方位时进入视野（两侧淡入淡出），不会常驻、也不碰固定的前景人物/船。
+ * 只在接近该方位时进入视野，不会常驻、也不碰固定的前景人物/船。
  * 太阳在归一化 0.503，楼船放在 0.80（约背对夕阳的一侧），默认视角看不到，
  * 转到那一侧才出现，符合"某些角度才看到楼船"的体验。
  */
-export const HOUSEBOAT_ANCHOR = 0.778;
+export const HOUSEBOAT_ANCHOR = 0.90352;
 
 /**
  * 计算楼船在屏幕上的 x 与可见度。
  * 用与 background 同一套 f.ox/period 映射，保证楼船和它脚下的海水同步滚动、不漂移。
- * 返回 null 表示该方位尚未（或已经）转进视野。
+ * 楼船是远景实物：alpha 恒定（大气透视只做轻微淡化），随视线一起平移，被屏幕边缘
+ * 自然裁切——靠边缘时船身一部分一部分滑出画外，而不是整艘淡出消失。
+ * 返回 null 表示船身已完全离开视野（左右各留出半船宽）。
  */
-export function houseboatPlacement(frame, viewW, width = 120) {
+export function houseboatPlacement(frame, viewW, halfWidth = 60) {
   const { ox = 0, period = 1 } = frame || {};
   if (!period) return null;
   const raw = HOUSEBOAT_ANCHOR * period + ox;
   // 平铺三份，取离视野最近的那一份（与背景 drawImage 的 k=-1..1 一致）。
   let x = raw;
-  while (x < -viewW - width) x += period;
-  while (x > viewW + width) x -= period;
-  if (x < -width || x > viewW + width) return null;
-  // 边缘淡入淡出：完全在画面内 alpha=1，靠近两侧逐步淡出，避免突然弹出/消失。
-  const fade = Math.min(width * 0.6, viewW * 0.18);
-  let alpha = 1;
-  if (x < fade) alpha = clamp(x / fade, 0, 1);
-  else if (x > viewW - fade) alpha = clamp((viewW - x) / fade, 0, 1);
-  return { x, alpha };
+  while (x < -viewW - halfWidth) x += period;
+  while (x > viewW + halfWidth) x -= period;
+  // 船身完全越过屏幕边缘才不画；在此之前保持原位平移，由画布裁切出屏部分。
+  if (x < -halfWidth || x > viewW + halfWidth) return null;
+  return { x, alpha: 1 };
 }
 
 /**
@@ -493,7 +499,9 @@ export function isSidewaysCreature(colorKey = "") {
  * 神话海龙：贴图是 S 形盘绕、头在右上、尾在下方，不是水平长条鱼。
  * 它们要沿身体做行波摆动（头稳、尾摆幅大），不能当普通生物整体平移。
  */
-const DRAGON_KEYS = ["dragongreen", "dragoncandle", "dragonstar", "leviathan", "dragonwhale", "tidewraith"];
+// 注意：dragonwhale 已从神龙行波里移出——它是卷曲鲸身，dragon 行波对它无效；
+// 已改用水平舒展的游动贴图 + marine 尾鳍行波（见 MARINE_SWIMMERS）。
+const DRAGON_KEYS = ["dragongreen", "dragoncandle", "dragonstar", "leviathan", "tidewraith"];
 
 /**
  * 有鱼尾的传说精灵：人鱼/珊瑚仙灵的贴图是完整侧视插画，但尾巴是明确的摆动部位。
@@ -596,7 +604,7 @@ export function isDragon(colorKey = "") {
  * 身体从中段到尾部做舒缓行波。用水平切片行波绘制，头端锁定、尾端摆幅最大。
  */
 const MARINE_SWIMMERS = new Set([
-  "shark", "whaleshark", "dolphin", "tuna", "humpback", "orca", "frilled", "oarfish",
+  "shark", "whaleshark", "dolphin", "tuna", "humpback", "orca", "frilled", "oarfish", "dragonwhale",
 ]);
 export function isMarineSwimmer(colorKey = "") {
   return MARINE_SWIMMERS.has(colorKey.replace(/^cre_/, ""));
@@ -663,7 +671,7 @@ export function swimSpec(colorKey = "") {
     const id = colorKey.replace(/^cre_/, "");
     // 原画里的虎鲸是跃起姿态、座头鲸斜向下潜，直接拿来做水平行波会让身体歪着游；
     // 统一换成头尾水平的专用游动贴图。图鉴仍展示原画。
-    const swim = ["dolphin", "whaleshark", "orca", "humpback"].includes(id) ? `swim_${id}` : colorKey;
+    const swim = ["dolphin", "whaleshark", "orca", "humpback", "dragonwhale"].includes(id) ? `swim_${id}` : colorKey;
     return { style: "marine", art: swim };
   }
   if (isRaySwimmer(colorKey)) {
@@ -778,6 +786,8 @@ export function swimArtFacing(fish = {}) {
   // 鲸鲨图鉴竖图沿用旧插画（faceRight:false），但水下专用贴图已重画成头在右，
   // 这里单独声明游动贴图朝向，避免按图鉴朝向误判成倒退游。
   if (key.includes("whaleshark")) return true;
+  // 星河龙鲸：水平游动贴图头在右（图鉴竖图是卷曲姿态，两者朝向一致）。
+  if (key.includes("dragonwhale")) return true;
   // 水平游动版虎鲸头在右、座头鲸头在左，图鉴朝向与游动贴图可能不同。
   if (key.includes("orca")) return true;
   if (key.includes("humpback")) return false;
@@ -978,13 +988,16 @@ export function aquariumSwimmers(list, box, time) {
     let jellyLean = 0;
     if (isJelly(def.colorKey)) {
       // 水母：主漂移很慢，喷水脉冲给一段有界的前冲，竖向跟着快升慢降的呼吸走。
-      // 没有积分状态也能保持飘逸：cos 的积分天然是"冲一下—滑回来"的闭合轨迹。
+      // 涡流/脉冲只能当作「有界位移」叠加，绝不能乘在 time 上：
+      // 时变系数乘 time 会让速度里多出 time*f'(time) 项，玩得越久游得越快，
+      // 最终水母会横穿屏幕一闪而过。这里只让匀速项随 time 增长。
       const jp = jellyPulse(time * 1.25 + seed * 10);
       const jet = Math.max(0, (jp.thrust - 0.32) / 0.68);
       const current = Math.sin(time * 0.43 + seed * 17) * 0.20
         + Math.sin(time * 0.17 + seed * 7) * 0.13;
-      const dart = Math.cos(time * 1.25 + seed * 10) * span * 0.025;
-      const travel = ((time * speed * (0.58 + current) + seed * span + dart) % span + span) % span;
+      const eddy = current * span * 0.14;
+      const dart = Math.cos(time * 1.25 + seed * 10) * span * 0.012;
+      const travel = ((time * speed * 0.42 + seed * span + eddy + dart) % span + span) % span;
       x = dir > 0 ? box.x - width * 1.3 + travel : box.x + box.w + width * 1.3 - travel;
       const wander = Math.sin(time * (0.10 + rnd(5) * 0.15) + seed * 13) * (10 + rnd(6) * 18);
       y = clamp(box.y + box.h * lane + wander - jp.rise * 13, box.y + 18, box.y + box.h - 30);

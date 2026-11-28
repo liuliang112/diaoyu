@@ -79,9 +79,9 @@ test("前景随转头滑出屏幕：右转往左滑、左转往右滑，起步�
   assert.ok(end.progress > 0.99 && Math.abs(end.dx) > viewW, "滑出边缘时已接近终点且速度放缓");
 });
 
-test("中景楼船绑定全景方位：默认视角看不到，转到那一侧才淡入", () => {
+test("中景楼船绑定全景方位：默认视角看不到，转到那一侧才出现", () => {
   const W = 390, H = 760;
-  // 太阳归一化位置 0.503，楼船方位 0.80 —— 二者不在同一侧。
+  // 太阳归一化位置 0.259（卷绕后），楼船方位 0.534 —— 二者不在同一侧。
   assert.ok(Math.abs(HOUSEBOAT_ANCHOR - ABOVE_ANCHOR.sun.x) > 0.2, "楼船与夕阳分处不同方位");
   // 扫描一圈：楼船应当在部分角度可见、部分角度不可见（不是常驻前景）。
   let visible = 0, hidden = 0;
@@ -89,7 +89,7 @@ test("中景楼船绑定全景方位：默认视角看不到，转到那一侧�
     const lookX = -1 + (i / 40) * 2;
     const f = aboveSceneFrame(lookX, 2048, 1024, W, H);
     const p = houseboatPlacement(f, W, 40);
-    if (p && p.alpha > 0.05) visible += 1; else hidden += 1;
+    if (p) visible += 1; else hidden += 1;
   }
   assert.ok(visible > 0, "存在能看到楼船的方位");
   assert.ok(hidden > 0, "存在看不到楼船的方位（不会常驻）");
@@ -99,6 +99,25 @@ test("中景楼船绑定全景方位：默认视角看不到，转到那一侧�
   const p1 = houseboatPlacement(f1, W, 40);
   const p2 = houseboatPlacement(f2, W, 40);
   if (p1 && p2) assert.ok(p2.x < p1.x, "转头时楼船随背景向左滚动");
+});
+
+test("楼船随视线滑出屏幕边缘而不是整艘淡出消失", () => {
+  const W = 390, H = 760;
+  // 可见的每个方位 alpha 恒为 1：船是远景实物，靠画布边缘裁切一部分一部分滑出，
+  // 不能像旧版那样船中心一到边缘就把整艘 alpha 淡到 0（看着像瞬间消失）。
+  const samples = [];
+  for (let i = 0; i <= 80; i += 1) {
+    const lookX = -1 + (i / 80) * 2;
+    const f = aboveSceneFrame(lookX, 2048, 1024, W, H);
+    const p = houseboatPlacement(f, W, 45);
+    if (p) {
+      assert.equal(p.alpha, 1, `可见楼船 alpha 必须恒为 1（lookX=${lookX.toFixed(2)}）`);
+      samples.push(p.x);
+    }
+  }
+  assert.ok(samples.length > 2, "扫描到多个楼船可见方位");
+  // 边缘处仍有船身：出现过接近甚至越过屏幕边缘的船心，说明是被裁切而非提前淡出。
+  assert.ok(samples.some((x) => x < 12 || x > W - 12), "船会被屏幕边缘裁切着滑出");
 });
 
 test("向右拖动会看到更右侧的海面，方位读数随之变化", () => {
@@ -240,6 +259,10 @@ test("每种生物都有正确的游动风格：龟划鳍、龙行波、水母�
   // 斜向/蜷缩原画不能拿来做水下行波，必须换成水平舒展版贴图。
   assert.deepEqual(swimSpec("cre_dolphin"), { style: "marine", art: "swim_dolphin" });
   assert.deepEqual(swimSpec("cre_whaleshark"), { style: "marine", art: "swim_whaleshark" });
+  // 星河龙鲸原画是卷曲鲸身、dragon 行波对它无效（尾巴几乎不动），
+  // 已换成水平舒展游动贴图 + marine 尾鳍行波，让尾巴真正摆动。
+  assert.deepEqual(swimSpec("cre_dragonwhale"), { style: "marine", art: "swim_dragonwhale" });
+  assert.equal(isDragon("cre_dragonwhale"), false, "龙鲸不再走神龙行波");
   assert.deepEqual(swimSpec("cre_ray"), { style: "ray", art: "swim_ray" });
   assert.deepEqual(swimSpec("cre_deepray"), { style: "ray", art: "swim_deepray" });
   // 水母：伞帽脉动 + 触须飘动，不再是整体平移的 drift。
@@ -489,12 +512,15 @@ test("上钩后竿线受力：静止不弯，收线向上抬竿且挣扎时更�
 });
 
 test("传说生物按形态分类：龙行波、人鱼柔和摆尾、正面/头足类整体绘制", () => {
-  for (const id of ["leviathan", "dragonwhale", "tidewraith"]) {
+  for (const id of ["leviathan", "tidewraith"]) {
     assert.equal(isDragon(`cre_${id}`), true);
     assert.equal(swimSpec(`cre_${id}`).art, `swim_${id}`);
     assert.equal(swimSpec(`cre_${id}`).style, "dragon");
     assert.equal(canJump({ colorKey: `cre_${id}` }), true);
   }
+  // 龙鲸是鲸不是龙：用水平游动贴图 + marine 尾鳍行波，头稳尾摆。
+  assert.equal(swimSpec("cre_dragonwhale").style, "marine", "龙鲸走尾鳍行波而非神龙行波");
+  assert.equal(canJump({ colorKey: "cre_dragonwhale" }), true);
   // 有鱼尾的传说精灵要摆尾，不能再像贴图纸片一样整体平移。
   for (const id of ["mermaid", "coralfairy"]) {
     assert.equal(isSoftWagLegend(`cre_${id}`), true);
@@ -677,12 +703,17 @@ test("水下360环视滚动：位置随朝向单调变化、整圈循环、纵�
   const left = panoramaScroll(-1, IW, IH, VW, VH);
   const mid = panoramaScroll(0, IW, IH, VW, VH);
   const right = panoramaScroll(1, IW, IH, VW, VH);
-  assert.ok(left.ox > mid.ox && mid.ox > right.ox, "向右看时全景向左滑动");
+  // ox 取模到 [0,period) 保证平铺不露底；单调性要在不跨周期的小角度间验证。
+  const a = panoramaScroll(-0.1, IW, IH, VW, VH);
+  const b = panoramaScroll(0, IW, IH, VW, VH);
+  const c = panoramaScroll(0.1, IW, IH, VW, VH);
+  assert.ok(a.ox > b.ox && b.ox > c.ox, "向右看时全景向左滑动");
+  assert.ok([left, mid, right].every((s) => s.ox >= 0 && s.ox < s.period), "ox 落在单周期内，三份平铺必覆盖屏幕");
   assert.equal(left.degree, 0);
   assert.equal(mid.degree, 180);
   assert.equal(right.degree, 360);
-  // 整圈跨度正好一个周期，可无缝循环。
-  assert.ok(Math.abs((left.ox - right.ox) - left.period) < 0.01, "整圈滚动跨度等于一个周期");
+  // 整圈回到同一相位（取模后首尾 ox 相等），可无缝循环。
+  assert.ok(Math.abs(left.ox - right.ox) < 0.01, "整圈滚动回到同一相位");
   // 纵向 cover：图高缩放后覆盖屏幕（dh>=VH），不会露底。
   assert.ok(mid.dh >= VH - 0.01, "纵向铺满不露白");
   // 平铺三份能覆盖任意视野。
@@ -694,9 +725,13 @@ test("水面360环视：全景循环滚动、太阳随之移动、海平线稳�
   const L = aboveSceneFrame(-1, IW, IH, VW, VH);
   const M = aboveSceneFrame(0, IW, IH, VW, VH);
   const R = aboveSceneFrame(1, IW, IH, VW, VH);
-  // 横向滚动：右看时全景向左移，整圈跨度正好一个周期，可无缝循环。
-  assert.ok(L.ox > M.ox && M.ox > R.ox, "向右看全景向左滑");
-  assert.ok(Math.abs((L.ox - R.ox) - L.period) < 0.01, "整圈跨度=一个周期");
+  // ox 取模到 [0,period)：极端视角也不会把三份平铺整体推离屏幕。
+  const A = aboveSceneFrame(-0.1, IW, IH, VW, VH);
+  const B = aboveSceneFrame(0, IW, IH, VW, VH);
+  const C = aboveSceneFrame(0.1, IW, IH, VW, VH);
+  assert.ok(A.ox > B.ox && B.ox > C.ox, "向右看全景向左滑");
+  assert.ok([L, M, R].every((s) => s.ox >= 0 && s.ox < s.period), "ox 落在单周期内");
+  assert.ok(Math.abs(L.ox - R.ox) < 0.01, "整圈回到同一相位");
   // 海平线不随朝向变化（真实转头时水平线高度恒定）。
   assert.ok(Math.abs(L.horizonY - M.horizonY) < 1e-6);
   assert.ok(Math.abs(M.horizonY - R.horizonY) < 1e-6);
@@ -842,6 +877,43 @@ test("水面前景可下沉复刻首页近景透视，握点/船头同步下沉�
   const again = anglerForeground(390, 693, 902, 693, 521);
   assert.equal(again.sink, 0);
   assert.ok(Math.abs(again.y - base.y) < 1e-6);
+});
+
+test("水族馆水母缓慢巡游：速度不随游戏时长增长，不会一闪而过", () => {
+  const box = { x: 25, y: 100, w: 375, h: 640 };
+  const base = { tier: "rare", kind: "creature", displayWidth: 140 };
+
+  // 早先的轨迹把时变涡流直接乘在 time 上，速度里多出 time*f'(time)：
+  // 玩 2 分钟平均 104px/s、20 分钟峰值 1260px/s，375px 的缸 0.3 秒横穿。
+  const peakSpeed = (def, t) => {
+    let peak = 0;
+    for (let i = 0; i < 120; i += 1) {
+      const a = aquariumSwimmers([def], box, t + i * 0.05)[0];
+      const b = aquariumSwimmers([def], box, t + i * 0.05 + 0.05)[0];
+      const dx = Math.abs(b.x - a.x);
+      if (dx < box.w) peak = Math.max(peak, dx / 0.05); // 跳过屏幕外的周期回绕
+    }
+    return peak;
+  };
+  const siphonophore = { ...base, id: "siphonophore", colorKey: "cre_siphonophore", aquaId: "siphonophore-0" };
+  for (const t of [0, 60, 300, 1200, 3600]) {
+    const peak = peakSpeed(siphonophore, t);
+    assert.ok(peak < 28, `t=${t}s 水母峰值 ${peak.toFixed(1)}px/s，不该横穿屏幕一闪而过`);
+  }
+  // 四种水母共用同一条轨迹逻辑，都不能越玩越快。
+  for (const id of ["jellyfish", "crownjelly", "glowjelly", "siphonophore"]) {
+    const def = { ...base, id, colorKey: `cre_${id}`, aquaId: `${id}-0` };
+    assert.ok(peakSpeed(def, 1800) < 28, `${id} 长时间游玩后不该加速`);
+  }
+  // 逐帧连续：缸内不能有瞬移（只允许屏幕外回绕）。
+  let prev = aquariumSwimmers([siphonophore], box, 100)[0].x;
+  let maxJump = 0;
+  for (let i = 1; i <= 600; i += 1) {
+    const x = aquariumSwimmers([siphonophore], box, 100 + i / 60)[0].x;
+    if (Math.abs(x - prev) < box.w) maxJump = Math.max(maxJump, Math.abs(x - prev));
+    prev = x;
+  }
+  assert.ok(maxJump < 0.6, `水母逐帧位移应平滑，实测最大 ${maxJump.toFixed(2)}px`);
 });
 
 test("水面前景可下沉复刻首页近景透视，握点/船头同步下沉不脱节", () => {

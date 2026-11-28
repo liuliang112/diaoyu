@@ -10,8 +10,8 @@ import os
 
 PERSON_SRC = "generated-images/Premium_polished_3D_rendered_g_2026-11-23T11-44-50.png"
 PERSON_OUT = "public/res/textures/bg/angler.png"
-PANO_SRC = "generated-images/Ultra_wide_seamless_panoramic__2026-11-23T11-44-23.png"
-PANO_OUT = "public/res/textures/bg/pano_above.jpg"
+PANO_SRC = "generated-images/Transform_this_ultra_wide_wate_2026-11-27T13-46-43.png"
+PANO_OUT = "public/res/textures/bg/pano_above_v2.png"
 
 # ============ 1) 人物前景 ============
 img = cv2.imread(PERSON_SRC)
@@ -90,21 +90,30 @@ wm2 = np.zeros((PH, PW), np.uint8)
 cv2.rectangle(wm2, (int(PW * 0.90), int(PH * 0.93)), (PW - 1, PH - 1), 255, -1)
 pano = cv2.inpaint(pano, wm2, 7, cv2.INPAINT_TELEA)
 
-# 2b) 左右轻度无缝：保留云彩纹理，只在最边缘做对称模糊收敛
-blend = int(PW * 0.10)
-result = pano.copy().astype(np.float32)
-pf = pano.astype(np.float32)
-soft = cv2.GaussianBlur(pf, (0, 0), sigmaX=blend * 0.5, sigmaY=6)
-for i in range(blend):
-    t = i / (blend - 1)
-    t = t * t * (3 - 2 * t)
-    target = (soft[:, i] + soft[:, PW - 1 - i]) * 0.5
-    result[:, i] = pf[:, i] * t + target * (1 - t)
-    result[:, PW - 1 - i] = pf[:, PW - 1 - i] * t + target * (1 - t)
-result = np.clip(result, 0, 255).astype(np.uint8)
+# 2b) 源图自身左右边缘并不连续（差约 6.6），若直接卷绕，这条原始接缝会
+# 留在贴图内部（卷绕后 x≈256），转头时就是一条明显的竖直色差带。
+# 先在源图两端各 192px 内做逐行色阶收敛，让 src[0] 与 src[-1] 完全相等，
+# 中间云层/水面纹理一点不动。注意不能把补偿铺满整幅图——那样会把色阶
+# 变化集中到卷绕后的图片内部，反而制造新的竖带。
+B = 192
+f = pano.astype(np.float32)
+edge_diff = f[:, -1, :] - f[:, 0, :]
+r = f.copy()
+t = np.linspace(0, 1, B, dtype=np.float32)
+weight = (1 - (t * t * (3 - 2 * t))) * 0.5
+for i in range(B):
+    r[:, i, :] += edge_diff * weight[i]
+    r[:, PW - 1 - i, :] -= edge_diff * weight[i]
+r = np.clip(r, 0, 255)
+
+# 2c) 选源图自身最平滑的 x=1791 作为卷绕切点：两侧各 256px 区域最相似，
+# 卷绕后这条接缝落在文件首尾；原始边缘接缝已被 2b 抹平，也一起卷到内部。
+CUT = 1791
+result = np.clip(np.roll(r, -CUT, axis=1), 0, 255).astype(np.uint8)
 
 a = result.astype(float)
-seam = np.abs(a[:, :8].mean(axis=1) - a[:, -8:].mean(axis=1)).mean()
-print("全景接缝差 %.2f" % seam)
-cv2.imwrite(PANO_OUT, result, [cv2.IMWRITE_JPEG_QUALITY, 91])
+seam = np.abs(a[:, 0] - a[:, -1]).mean()
+inner = np.abs(a[:, PW - CUT - 1] - a[:, PW - CUT]).mean()
+print("全景首尾差 %.2f 内部接缝差 %.2f" % (seam, inner))
+cv2.imwrite(PANO_OUT, result)
 print("全景", (PW, PH), os.path.getsize(PANO_OUT), "bytes")

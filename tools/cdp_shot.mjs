@@ -10,7 +10,7 @@ const INJECT = process.argv[3] || "";
 
 const chrome = spawn(CHROME, [
   "--headless=new", "--disable-gpu", "--no-sandbox",
-  `--remote-debugging-port=${PORT}`, "--user-data-dir=/tmp/cdp-profile-diaoyu",
+  `--remote-debugging-port=${PORT}`, `--user-data-dir=/tmp/cdp-profile-diaoyu-${Date.now()}`,
   "--window-size=430,900", "--hide-scrollbars", URL,
 ], { stdio: "ignore" });
 

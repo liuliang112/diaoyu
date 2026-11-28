@@ -125,7 +125,7 @@ export const FISH = [
   F("orca", "虎鲸", "rare", 125, "deep", "0–1000m", 5, { progressBias: 3, art: CRE("orca"), displayWidth: 265, bodySize: "giant", speed: 186, desc: "海豚科最大的成员，不同族群有各自的方言和捕猎传统，会用回声定位精确锁定猎物。" }),
 
   // ── 午夜带 1000–4000m：阳光完全消失，生物发光是主要光源 ──
-  F("cyan", "琥珀鱼", "mid", 32, "abyss", "1000–2500m", 18, { faceRight: false, art: "fish_cyan", displayWidth: 162, bodySize: "medium", speed: 166, desc: "半透明的体表能让微弱生物光穿过，在漆黑水体中只留下模糊轮廓，有助于隐藏。" }),
+  F("cyan", "琥珀鱼", "mid", 32, "abyss", "1000–2500m", 18, { art: "fish_cyan", displayWidth: 162, bodySize: "medium", speed: 166, desc: "半透明的体表能让微弱生物光穿过，在漆黑水体中只留下模糊轮廓，有助于隐藏。" }),
   F("fangtooth", "尖牙鱼", "mid", 40, "abyss", "1000–4000m", 20, { art: CRE("fangtooth"), displayWidth: 144, bodySize: "small", speed: 150, desc: "按体重比例拥有动物界最长的牙齿，长到闭不上嘴；能咬住比自己大得多的猎物。" }),
   F("gulper", "宽咽鱼", "mid", 42, "abyss", "1000–3000m", 18, { progressBias: 0.3, art: CRE("gulper"), displayWidth: 180, bodySize: "medium", speed: 138, desc: "嘴巴占身体大部分，下颌像口袋一样张开，能吞下比自身更大的猎物；尾尖发微光引诱猎物。" }),
   F("vampire", "吸血乌贼", "mid", 48, "abyss", "600–3000m", 14, { progressBias: 0.8, art: CRE("vampire"), displayWidth: 160, bodySize: "medium", speed: 144, desc: "其实以沉降的有机碎屑为食，并不吸血。受惊时腕足翻转成带刺的「菠萝」姿态防御。" }),
@@ -157,12 +157,12 @@ export const FISH = [
 ];
 
 export const SEA_INFO = {
-  shallow: { name: "阳光浅滩", bg: "bg_shallow", depth: "0–50m", tint: "#2ec6ea", zone: SEA_ZONE.shallow.zone, region: SEA_ZONE.shallow.region, desc: "透光层上部的近岸浅海，阳光可直达海底，藻类与海草生长旺盛" },
-  coral:   { name: "珊瑚花园", bg: "bg_coral",   depth: "5–40m", tint: "#ff8d86", zone: SEA_ZONE.coral.zone, region: SEA_ZONE.coral.region, desc: "造礁石珊瑚需要的浅暖水域，立体礁体为无数物种提供庇护" },
-  blue:    { name: "蔚蓝近海", bg: "bg_blue",    depth: "50–200m", tint: "#4aa6ff", zone: SEA_ZONE.blue.zone, region: SEA_ZONE.blue.region, desc: "阳光尚能穿透的大陆架水域，大型洄游动物与软骨鱼出没" },
-  deep:    { name: "暮光深海", bg: "bg_deep",    depth: "200–1000m", tint: "#6d7dff", zone: SEA_ZONE.deep.zone, region: SEA_ZONE.deep.region, desc: "光线衰减到不足以进行光合作用，生物发光成为主要光源" },
-  abyss:   { name: "午夜深渊", bg: "bg_abyss",   depth: "1000–4000m", tint: "#3f6fd8", zone: SEA_ZONE.abyss.zone, region: SEA_ZONE.abyss.region, desc: "终年黑暗、水温约 2–4℃，食物主要来自上层沉降的有机碎屑" },
-  glow:    { name: "幽暗海沟", bg: "bg_glow",    depth: "4000–11000m", tint: "#c07bff", zone: SEA_ZONE.glow.zone, region: SEA_ZONE.glow.region, desc: "地球最深的水域，水压可达上千个大气压，生命高度特化" },
+  shallow: { name: "阳光浅滩", bg: "bg_shallow", pano: "pano_shallow", depth: "0–50m", tint: "#2ec6ea", zone: SEA_ZONE.shallow.zone, region: SEA_ZONE.shallow.region, desc: "透光层上部的近岸浅海，阳光可直达海底，藻类与海草生长旺盛" },
+  coral:   { name: "珊瑚花园", bg: "bg_coral",   pano: "pano_coral",   depth: "5–40m", tint: "#ff8d86", zone: SEA_ZONE.coral.zone, region: SEA_ZONE.coral.region, desc: "造礁石珊瑚需要的浅暖水域，立体礁体为无数物种提供庇护" },
+  blue:    { name: "蔚蓝近海", bg: "bg_blue",    pano: "pano_blue",    depth: "50–200m", tint: "#4aa6ff", zone: SEA_ZONE.blue.zone, region: SEA_ZONE.blue.region, desc: "阳光尚能穿透的大陆架水域，大型洄游动物与软骨鱼出没" },
+  deep:    { name: "暮光深海", bg: "bg_deep",    pano: "pano_deep",    depth: "200–1000m", tint: "#6d7dff", zone: SEA_ZONE.deep.zone, region: SEA_ZONE.deep.region, desc: "光线衰减到不足以进行光合作用，生物发光成为主要光源" },
+  abyss:   { name: "午夜深渊", bg: "bg_abyss",   pano: "pano_abyss",   depth: "1000–4000m", tint: "#3f6fd8", zone: SEA_ZONE.abyss.zone, region: SEA_ZONE.abyss.region, desc: "终年黑暗、水温约 2–4℃，食物主要来自上层沉降的有机碎屑" },
+  glow:    { name: "幽暗海沟", bg: "bg_glow",    pano: "pano_glow",    depth: "4000–11000m", tint: "#c07bff", zone: SEA_ZONE.glow.zone, region: SEA_ZONE.glow.region, desc: "地球最深的水域，水压可达上千个大气压，生命高度特化" },
 };
 
 /** 海域档位：目标条数、咬钩概率、关卡范围。 */
@@ -264,12 +264,12 @@ export function fishForSea(seaId) {
 /** 稀有度由低到高。图鉴、水族馆、概率页共用：传说在前、神话压轴。 */
 export const TIER_RANK = { small: 0, mid: 1, rare: 2, legend: 3, myth: 4 };
 const SEA_RANK = { shallow: 0, coral: 1, blue: 2, deep: 3, abyss: 4, glow: 5 };
-/** 图鉴排序：先按海域分组，组内按稀有度递增（传说→神话），同级保留配置里的原始顺序。 */
+/** 图鉴排序：先按稀有度递增（普通→高级→稀有→传说→神话），同级再按海域分组、保留配置原始顺序。 */
 export function sortForBook(list) {
   return [...list].sort((a, b) => {
-    const seaDiff = (SEA_RANK[a.sea] ?? 0) - (SEA_RANK[b.sea] ?? 0);
-    if (seaDiff !== 0) return seaDiff;
-    return (TIER_RANK[a.tier] ?? 0) - (TIER_RANK[b.tier] ?? 0);
+    const tierDiff = (TIER_RANK[a.tier] ?? 0) - (TIER_RANK[b.tier] ?? 0);
+    if (tierDiff !== 0) return tierDiff;
+    return (SEA_RANK[a.sea] ?? 0) - (SEA_RANK[b.sea] ?? 0);
   });
 }
 
@@ -323,8 +323,15 @@ export const TEXTURE_FILES = {
   bg_abyss: "res/textures/bg/bg_abyss.jpg",
   bg_glow: "res/textures/bg/bg_glow.jpg",
   bg_sunset: "res/textures/bg/bg_sunset.jpg",
-  pano_under: "res/textures/bg/pano_under.jpg", // 水下 360° 环视宽幅全景带
-  pano_above: "res/textures/bg/pano_above.jpg", // 水面 360° 环视宽幅全景带（落日海湾，左右无缝）
+  // 水下 360° 环视宽幅全景带：每个海域一张专属海景，进关后按 SEA_INFO.pano 取用。
+  pano_shallow: "res/textures/bg/pano_shallow.jpg",
+  pano_coral: "res/textures/bg/pano_coral.jpg",
+  pano_blue: "res/textures/bg/pano_blue.jpg",
+  pano_deep: "res/textures/bg/pano_deep.jpg",
+  pano_abyss: "res/textures/bg/pano_abyss.jpg",
+  pano_glow: "res/textures/bg/pano_glow.jpg",
+  pano_under: "res/textures/bg/pano_under.jpg", // 兼容旧引用（等同 pano_shallow）
+  pano_above: "res/textures/bg/pano_above_v2.png", // 水面 360° 环视宽幅全景带（落日海湾，左右无缝）
   houseboat: "res/textures/bg/houseboat.png", // 水面环视中景楼船：绑定全景方位，只在特定角度进入视野
   angler: "res/textures/bg/angler.png", // 水面环视固定在前景的钓鱼人+小船（透明抠图）
   bg_home_design: "res/textures/bg/bg_home_design.jpg",

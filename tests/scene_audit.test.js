@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import sharp from "sharp";
 import { FISH, TEXTURE_FILES } from "../src/config.js";
 import { anglerForeground, grabAnchor, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
 import { FishingGame } from "../src/game.js";
@@ -421,7 +422,7 @@ test("首页是静态主界面：环视 lookX/lookY 不平移设计稿，人物�
   game.W = 390; game.H = 760;
   game.save = { selected: 0, coins: 0 };
   game.drawJumps = noop; game.drawHomeLiveValues = noop;
-  game.drawHomeMapButton = noop; game.drawHomeHotspots = noop;
+  game.drawHomeMapButton = noop; game.drawHomeHotspots = noop; game.drawHomeSettings = noop;
   game.lookX = 0; game.lookY = 0;
   game.drawHome();
   const base = draws[0].slice(0, 2);
@@ -769,7 +770,7 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
 
   // 新增的复用组件与三页的内容组织方式。
   for (const helper of ["shopSurface(", "shopDivider(", "shopSectionTitle(", "shopAction(",
-    "shopColorChip(", "shopOddsLogo(", "shopSkinCard(", "shopSkinGlyph("]) {
+    "shopOddsLogo(", "shopSkinCard(", "shopSkinGlyph("]) {
     assert.ok(src.includes(`  ${helper}`), `存在统一组件 ${helper}`);
   }
   const gear = src.slice(src.indexOf("  drawShopGear("), src.indexOf("  drawRodPreview("));
@@ -822,8 +823,7 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
   assert.ok(glyph.includes("ctx.bezierCurveTo(cx + 5.2"), "浮漂改为流线型漂身，不再是单个椭圆");
   assert.ok(glyph.includes("导环"), "鱼竿有握把纹理与导环，不再是一根斜线");
   assert.ok(glyph.includes("createRadialGradient(cx, by"), "鱼饵有发光珠体外观");
-  const chip = src.slice(src.indexOf("  shopColorChip(color,"), src.indexOf("  drawShopGear("));
-  assert.ok(chip.includes("const r = Math.min(4, w / 3, h / 3)"), "色章改为圆角矩形，不再是圆形选中点");
+  assert.ok(!src.includes("shopColorChip("), "外观卡已去掉冗余的右上角色章，图标本身带款式颜色");
 
   // 冒泡卡保留全部真实概率读数与关闭命中区。
   const odds = src.slice(src.indexOf("  drawOddsBubble(y,"), src.indexOf("  drawShopSkins("));
@@ -936,4 +936,168 @@ test("系统弹窗统一蓝色底：断装备、退出确认、通关都共用�
   assert.ok(exit.includes("rgba(255,255,255,0.2)"), "退出确认信息区改为浅色托底");
   const clear = src.slice(src.indexOf("  drawClear(popup, x, y, w, h) {"), src.indexOf("  drawPopupFish(fish"));
   assert.ok(clear.includes("rgba(255,255,255,0.26)"), "通关解锁条也改为浅色");
+});
+
+test("通关弹窗：标题回到留白带，生物图放大且文字节奏不与按钮重叠", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const clear = src.slice(src.indexOf("  drawClear(popup, x, y, w, h) {"), src.indexOf("  drawPopupFish(fish"));
+  assert.ok(clear.includes('y + h * 0.085, 24, "#fff6d2"'), "标题移到内框上方留白带，不再压顶边");
+  assert.ok(
+    /drawPopupFish\(popup\.fish, x, y \+ h \* 0\.005, w, h \* 0\.75, 1\.6, h \* 0\.22\)/.test(clear),
+    "生物图放大到 1.6 倍并用最大高度防止竖长生物压住鱼名",
+  );
+  const ys = [...clear.matchAll(/y \+ h \* (\d+(?:\.\d+)?)/g)].map((m) => Number(m[1]));
+  assert.deepEqual(ys.slice(0, 7), [0.085, 0.005, 0.42, 0.465, 0.515, 0.57, 0.62],
+    "标题→生物→鱼名→图鉴提示→金币→星星→解锁条按自上而下紧凑排列");
+  assert.ok(ys[6] + 24 / 800 < 0.7, "解锁条底边仍在按钮上方");
+});
+
+test("微信分包打包：贴图全部进 res 分包并压缩，主包只留代码", () => {
+  const build = fs.readFileSync(path.join(ROOT, "scripts", "build-wechat.mjs"), "utf8");
+  const entry = fs.readFileSync(path.join(ROOT, "src", "wechat-entry.js"), "utf8");
+
+  // game.json 声明 res 分包，主包 4MB 上限只放代码。
+  assert.ok(build.includes('subpackages: [{ name: "res", root: "res/" }]'),
+    "贴图整目录配成 res 分包，不占主包 4MB 额度");
+  assert.ok(build.includes('rel.includes("pano_") ? 3200 : 1400'),
+    "全景带构建时限宽保持 3200，不被缩回低分辨率");
+  assert.ok(build.includes('quality: rel.includes("pano_") ? 88 : 78'),
+    "全景 JPG 用更高质量，避免珊瑚边缘压缩发糊");
+  // 贴图在构建期压缩：PNG 调色板量化、JPG mozjpeg 降质。
+  assert.ok(build.includes("palette: true") && build.includes("quality: 92"),
+    "PNG 走调色板量化，保留透明通道");
+  assert.ok(build.includes("mozjpeg: true"), "JPG 走 mozjpeg 压缩");
+  assert.ok(build.includes("withoutEnlargement: true"), "小图不放大，避免无谓体积");
+
+  // 启动顺序：先 loadSubpackage 再构造游戏（构造函数会预加载贴图，顺序不能反）。
+  assert.ok(entry.includes('name: "res"'), "入口加载 res 分包");
+  assert.ok(entry.includes("success: () => startGame()"), "分包成功后才构造游戏");
+  const startFn = entry.slice(entry.indexOf("function startGame()"), entry.indexOf("function pointOf"));
+  assert.ok(startFn.includes("new FishingGame(canvas)"), "游戏构造封装在 startGame 里");
+  assert.ok(startFn.includes("if (game) return"), "startGame 幂等，避免分包重复回调构造两次");
+  assert.ok(entry.indexOf("drawBoot(") < entry.indexOf("function startGame"), "分包下载期间先画启动画面，不是黑屏");
+  assert.ok(entry.includes("fail:"), "分包失败有兜底提示，不会无限黑屏");
+  assert.ok(entry.trimEnd().endsWith("}") || entry.includes("} else {\n  // 老版本基础库"),
+    "保留无分包能力的老版本兜底分支");
+});
+
+test("烛阴冥龙：图鉴方卡与水下游动图是同一条龙，不再一张是深色鮟鱇", () => {
+  // 曾经图鉴卡用的是深色鮟鱇造型、水下却画绿色火焰龙，同一个名字两种生物，
+  // 玩家在图鉴里找不到场景里看到的那条。方卡必须由游动贴图生成，配色一致。
+  const card = fs.readFileSync(path.join(ROOT, "public/res/textures/creatures/dragoncandle.png"));
+  const swim = fs.readFileSync(path.join(ROOT, "public/res/textures/creatures/swim_dragoncandle.png"));
+  const cw = card.readUInt32BE(16);
+  const ch = card.readUInt32BE(20);
+  assert.equal(cw, 560, "图鉴方卡保持正方形");
+  assert.equal(ch, 560, "图鉴方卡保持正方形");
+  assert.ok(Math.abs(cw / ch - 1) < 0.01);
+
+  // PNG 像素用 sharp 取平均色：方卡由游动图等比缩放居中，非透明像素均值应几乎相同。
+  return import("sharp").then(({ default: sharp }) => Promise.all([
+    sharp(card).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+    sharp(swim).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+  ]).then(([a, b]) => {
+    const mean = ({ data, info }) => {
+      let r = 0; let g = 0; let bl = 0; let n = 0;
+      for (let i = 0; i < data.length; i += info.channels) {
+        if (data[i + 3] <= 128) continue;
+        r += data[i]; g += data[i + 1]; bl += data[i + 2]; n += 1;
+      }
+      return [r / n, g / n, bl / n];
+    };
+    const mc = mean(a);
+    const ms = mean(b);
+    for (let k = 0; k < 3; k += 1) {
+      assert.ok(Math.abs(mc[k] - ms[k]) < 12,
+        `图鉴卡与游动图配色差异过大（通道${k}: ${mc[k].toFixed(1)} vs ${ms[k].toFixed(1)}）`);
+    }
+  }));
+});
+
+test("烛阴冥龙按祥瑞系渲染火焰特效，不再落入暗色恐怖系", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const dread = src.slice(src.indexOf("const DREAD_IDS"), src.indexOf("const SACRED_IDS"));
+  const sacred = src.slice(src.indexOf("const SACRED_IDS"), src.indexOf("const INK"));
+  assert.ok(!dread.includes('"dragoncandle"'), "烛阴冥龙不应再走暗涡/黑雾特效");
+  assert.ok(sacred.includes('"dragoncandle"'), "烛阴冥龙应走暖金光轮+火烬特效");
+  const fx = src.slice(src.indexOf('case "dragoncandle": {'), src.indexOf('case "dragonwhale": {'));
+  assert.ok(fx.includes("createRadialGradient"), "口衔烛火应有可见的暖焰光晕");
+  assert.ok((fx.match(/for \(let i = 0; i < 10;/g) || []).length > 0, "火烬数量足够在缩小时看清");
+});
+
+const HIGH_TIER_IDS = [
+  "oarfish", "dragongreen", "coralqueen", "kraken", "leviathan", "dragoncandle",
+  "dragonwhale", "mermaid", "coralfairy", "tidewraith", "abyssdemon", "dragonstar",
+];
+
+test("每个传说/神话生物都有专属特效，不再叠加通用光圈/暗涡层", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fx = src.slice(
+    src.indexOf("drawSignatureFx(def, x, y, width, opts"),
+    src.indexOf("drawFarmKeeper(x, baseY, highlightName"),
+  );
+  // 通用层已整体删除：所有 12 款精致神话/传说都靠各自的 case 表达身份。
+  assert.ok(!fx.includes("神圣系统一的光辉层"), "不该再有通用祥瑞光环层");
+  assert.ok(!fx.includes("深海/神话的恐怖氛围"), "不该再有通用恐怖暗涡层");
+  assert.ok(!fx.includes("SACRED_IDS.has(def.id)") && !fx.includes("DREAD_IDS.has(def.id)"),
+    "特效函数不该再按阵营批量盖同一套特效");
+  for (const id of HIGH_TIER_IDS) {
+    assert.ok(fx.includes(`case "${id}":`), `${id} 应有专属特效分支`);
+  }
+  // 招牌特效必须是各自的元素，而不是同一套星屑光环。
+  const expect = {
+    mermaid: "珍珠水泡", coralfairy: "荧光珊瑚花", coralqueen: "冠冕",
+    kraken: "墨云", leviathan: "符文", oarfish: "绸带", tidewraith: "旋涡",
+    abyssdemon: "独眼", dragoncandle: "烛火", dragonwhale: "鲸歌",
+    dragonstar: "星轨", dragongreen: "碧带",
+  };
+  for (const [id, token] of Object.entries(expect)) {
+    const body = fx.slice(fx.indexOf(`case "${id}":`));
+    const next = body.indexOf("\n      case \"", 8);
+    assert.ok(body.slice(0, next < 0 ? body.length : next).includes(token),
+      `${id} 专属特效应包含「${token}」`);
+  }
+});
+
+test("四条龙背光配色互异，且背光层不画统一规整光环", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const backlight = src.slice(
+    src.indexOf("drawMoodBacklight(def, x, y, width, opts"),
+    src.indexOf("drawSignatureFx(def, x, y, width, opts"),
+  );
+  assert.ok(!backlight.includes("ctx.ellipse"), "背光不该画统一规整光环——那会让所有生物都套上同一个圈");
+  const palette = src.slice(src.indexOf("const DRAGON_GLOW"), src.indexOf("const INK"));
+  for (const id of ["dragongreen", "dragoncandle", "dragonwhale", "dragonstar"]) {
+    assert.ok(palette.includes(id), `${id} 应有专属背光配色`);
+  }
+  const colors = [...palette.matchAll(/\[\[[^\]]+\]/g)].map((m) => m[0]);
+  assert.equal(new Set(colors).size, 4, "四条龙的背光配色必须两两不同");
+});
+
+test("金鱼系列贴图没有白底抠图残留", async () => {
+  const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]];
+  for (const id of ["gold", "lime"]) {
+    const file = path.join(ROOT, `public/res/textures/fish/fish_${id}.png`);
+    const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const { width, height, channels } = info;
+    const at = (x, y) => {
+      const idx = (y * width + x) * channels;
+      return [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]];
+    };
+    let boundary = 0;
+    let white = 0;
+    for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const [r, g, b, a] = at(x, y);
+        if (a < 128) continue;
+        if (!neighbors.some(([dx, dy]) => at(x + dx, y + dy)[3] < 40)) continue;
+        boundary += 1;
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        if (mn > 213 && mx - mn < 62 && (mx + mn) / 2 > 222) white += 1;
+      }
+    }
+    assert.ok(boundary > 0, `${id} 贴图应包含轮廓像素`);
+    assert.ok(white / boundary < 0.2, `${id} 轮廓白边残留过多：${white}/${boundary}`);
+  }
 });

@@ -123,20 +123,28 @@ test("神话/传说分级：每个海域一只神话顶点，传说次一级", (
   assert.ok(original.weight > 0);
 });
 
-test("图鉴排序：同海域内按稀有度递增，传说在神话之前", () => {
+test("图鉴排序：全部页按稀有度递增，普通在前神话压轴", () => {
+  const all = sortForBook(fishForSea("all"));
+  const rank = { small: 0, mid: 1, rare: 2, legend: 3, myth: 4 };
+  const ranks = all.map((f) => rank[f.tier] ?? 0);
+  for (let i = 1; i < ranks.length; i += 1) {
+    assert.ok(ranks[i] >= ranks[i - 1], `图鉴第 ${i} 位稀有度不应比前一位低：${all[i].id}`);
+  }
+
+  // 第一档必须是普通鱼，最后一档必须是神话，不能再出现上一版"浅滩传说打头"的乱序。
+  assert.equal(all[0].tier, "small", "图鉴第一张应是普通鱼");
+  assert.equal(all[all.length - 1].tier, "myth", "图鉴最后一张应是神话");
+  const firstLegend = ranks.indexOf(3);
+  assert.ok(all.slice(0, firstLegend).every((f) => rank[f.tier] < 3), "所有传说之前不得混入传说/神话");
+
+  // 单海域页签下同样按稀有度递增，传说在神话之前。
   const shallow = sortForBook(fishForSea("shallow")).map((f) => f.id);
   const mermaid = shallow.indexOf("mermaid");
   const dragon = shallow.indexOf("dragongreen");
   assert.ok(mermaid >= 0 && dragon >= 0, "人鱼歌姬与碧海青龙都在浅滩图鉴里");
   assert.ok(mermaid < dragon, "同为顶级生物时传说排在神话之前");
 
-  const all = sortForBook(fishForSea("all"));
-  // 海域分组保持连续：浅滩全部排完才进珊瑚礁。
-  const seas = all.map((f) => f.sea);
-  const firstCoral = seas.indexOf("coral");
-  assert.ok(seas.slice(0, firstCoral).every((sea) => sea === "shallow"));
-
-  // 皇带鱼是传说，不是神话；排序后应紧邻其它传说、且在神话利维坦之前。
+  // 皇带鱼是传说，不是神话；排序后应在神话利维坦之前。
   const oarfish = all.find((f) => f.id === "oarfish");
   assert.equal(oarfish.tier, "legend");
   assert.ok(all.indexOf(oarfish) < all.indexOf(all.find((f) => f.id === "leviathan")));
@@ -217,7 +225,7 @@ test("贴图头朝左的生物都标了 faceRight:false，收线轨道才能统�
   // 这些贴图实测头在左（眼睛/嘴朝左），必须显式标 false。
   const leftFacing = [
     "blue", "clownfish", "pufferfish", "butterflyfish", "parrotfish",
-    "seahorse", "seahorse2", "grouper", "mint", "cyan",
+    "seahorse", "seahorse2", "grouper", "mint",
     "whaleshark", "humpback", "ray", "lanternfish", "frilled",
     "sternoptyx", "anglerfish", "deepray", "deepangler", "blackdragon",
   ];
@@ -227,7 +235,9 @@ test("贴图头朝左的生物都标了 faceRight:false，收线轨道才能统�
     assert.equal(def.faceRight, false, `${def.name} 的贴图头朝左，应标 faceRight:false`);
   }
   // 头朝右的侧面鱼保持默认（不标或 true）。
-  for (const id of ["shark", "tuna", "orca", "oarfish", "fangtooth", "gulper", "dolphin"]) {
+  // cyan 琥珀鱼（fish_cyan.png）实测头朝右，之前误标 false 导致它往哪游都倒着游，
+  // 这里显式断言，防止再把这条侧身鱼标成头朝左。
+  for (const id of ["shark", "tuna", "orca", "oarfish", "fangtooth", "gulper", "dolphin", "cyan"]) {
     assert.notEqual(FISH.find((f) => f.id === id)?.faceRight, false, `${id} 贴图头朝右`);
   }
 });
