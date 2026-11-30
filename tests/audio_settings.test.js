@@ -105,6 +105,54 @@ test("老存档与首次点击都会补上背景音乐状态", () => {
   assert.ok(!settings.includes("this.hit("), "热区统一在 drawHomeHotspots 登记");
 });
 
+test("微信端只给真实存在的音频建播放器，缺失音效不再刷 not found", async () => {
+  const originalWx = globalThis.wx;
+  const created = [];
+  // 模拟真实包内容：只有 bgm_sea.mp3，其余音效文件不存在。
+  const present = new Set(["res/audio/bgm_sea.mp3"]);
+  globalThis.wx = {
+    getFileSystemManager: () => ({
+      accessSync(path) {
+        if (!present.has(path)) throw new Error(`not found: ${path}`);
+      },
+    }),
+    createInnerAudioContext: () => {
+      const clip = { src: "", loop: false, volume: 1, play: () => {}, stop: () => {}, pause: () => {} };
+      created.push(clip);
+      return clip;
+    },
+  };
+  try {
+    const audio = await import(`../src/audio.js?wx=${Date.now()}`);
+    await audio.primeAudio();
+    assert.equal(created.length, 1, "只给存在的 bgm 建播放器，缺失的 4 个音效一律跳过");
+    assert.ok(created[0].src.endsWith("bgm_sea.mp3"), "创建的是背景音乐");
+  } finally {
+    globalThis.wx = originalWx;
+  }
+});
+
+test("微信端缺少文件探测能力时仍加载 BGM，不因基础库差异丢音乐", async () => {
+  const originalWx = globalThis.wx;
+  const created = [];
+  globalThis.wx = {
+    // 故意不提供 getFileSystemManager：老基础库可能没有。
+    createInnerAudioContext: () => {
+      const clip = { src: "", loop: false, volume: 1, play: () => {}, stop: () => {}, pause: () => {} };
+      created.push(clip);
+      return clip;
+    },
+  };
+  try {
+    const audio = await import(`../src/audio.js?wxfallback=${Date.now()}`);
+    await audio.primeAudio();
+    assert.equal(created.length, 1, "兜底只加载 BGM");
+    assert.ok(created[0].src.endsWith("bgm_sea.mp3"));
+  } finally {
+    globalThis.wx = originalWx;
+  }
+});
+
 test("背景音乐文件随 Web 与微信分包一起打包", () => {
   const bgm = path.join(ROOT, "public", "res", "audio", "bgm_sea.mp3");
   assert.ok(fs.statSync(bgm).size > 100000, "音乐文件存在且不是占位文件");

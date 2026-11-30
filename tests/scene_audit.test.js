@@ -445,6 +445,39 @@ test("首页是静态主界面：环视 lookX/lookY 不平移设计稿，人物�
   assert.deepEqual(draws[0].slice(0, 2), base, "首页整图坐标不随环视变化，前景人物/船/竿不被拖动");
 });
 
+test("首页 UI 在真机瘦长屏完整落在屏内，右侧球列不被裁切", () => {
+  const W = 390;
+  const artW = 1122;
+  const artH = 1920;
+  // 与 drawHome 同一套缩放：按 UI 安全区 x∈[100,1060] 限制，左右各留 10px。
+  const sideMargin = 10;
+  const uiLeft = 100;
+  const uiRight = 1060;
+  const uiW = uiRight - uiLeft;
+  for (const H of [760, 800, 845, 900, 932]) {
+    const scale = Math.min(H / artH, (W - sideMargin * 2) / uiW);
+    const ox = (W - uiW * scale) / 2 - uiLeft * scale;
+    const ballRight = (986 + 74) * scale + ox;
+    const uiLeftEdge = uiLeft * scale + ox;
+    assert.ok(ballRight <= W - sideMargin + 0.5,
+      `H=${H} 右侧球列右缘 ${ballRight.toFixed(1)} 不应超出屏幕 ${W}`);
+    assert.ok(uiLeftEdge >= sideMargin - 0.5,
+      `H=${H} 左侧 UI 左缘 ${uiLeftEdge.toFixed(1)} 不应贴屏幕左边`);
+  }
+  // 源码确实按安全区缩放（而不是旧的按高度 cover）。
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const home = src.slice(src.indexOf("  drawHome() {"), src.indexOf("  /** 设计稿坐标"));
+  assert.ok(home.includes("Math.min(this.H / artH"), "首页按 UI 安全区限制缩放，不再纯按高度 cover");
+  assert.ok(home.includes("ctx.drawImage(art, 0, 0, artW, edge"), "纵向留白用顶部云霞延伸填充");
+});
+
+test("进入水面默认重置视角到有船的钓鱼朝向", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const enter = src.slice(src.indexOf("  enterSea() {"), src.indexOf("  beginLevel("));
+  assert.ok(enter.includes("this.lookX = 0"), "进场把 lookX 归零，默认显示船和人物");
+  assert.ok(enter.includes("this.lookY = 0"), "纵向视角一并归零");
+});
+
 test("环视期间冻结鱼竿海风微摆：前景在转视角时绝对静止", () => {
   const game = Object.create(FishingGame.prototype);
   game.ctx = stubCtx;
@@ -680,6 +713,55 @@ test("指针取消/失焦会清干净拖动状态，回到画面不会自己跟�
   const before = game.lookX;
   game.pointerMove(300, 30);
   assert.equal(game.lookX, before, "没有 down 时悬浮不改动视角");
+});
+
+test("咬钩后一次按住收线按钮即开始收线，不必点两次", () => {
+  const game = inputGame("under");
+  game.phase = "bite";
+  game.save.bgmEnabled = false;
+  game.hits = [{ id: "cast", x: 500, y: 600, w: 164, h: 58 }];
+  let begun = 0;
+  game.beginTug = () => {
+    begun += 1;
+    game.phase = "tug";
+    game.holding = false; // 真实 beginTug 会清零，pointerDown 必须立刻接回来
+  };
+  game.pointerDown(580, 630);
+  assert.equal(begun, 1, "按下即进入博弈，不用等松手");
+  assert.equal(game.phase, "tug");
+  assert.equal(game.holding, true, "同一次按住直接持续收线");
+  game.pointerMove(590, 630);
+  assert.equal(game.holding, true, "手指微动不该丢掉按住状态");
+  game.pointerUp(590, 630);
+  assert.equal(game.holding, false, "松手才停止收线");
+  assert.equal(begun, 1, "松手不会重复触发 beginTug");
+});
+
+test("咬钩时按住鱼本身也能一次开收线，点空白处不误触发", () => {
+  const game = inputGame("under");
+  game.phase = "bite";
+  game.save.bgmEnabled = false;
+  game.hits = [];
+  game.hook = { x: 600, y: 500 };
+  let begun = 0;
+  game.beginTug = () => { begun += 1; game.phase = "tug"; game.holding = false; };
+  game.pointerDown(620, 510); // 鱼钩附近 76px 内
+  assert.equal(begun, 1);
+  assert.equal(game.holding, true);
+
+  const other = inputGame("under");
+  other.phase = "bite";
+  other.save.bgmEnabled = false;
+  other.hits = [];
+  other.hook = { x: 600, y: 500 };
+  other.beginTug = () => { begun += 1; };
+  other.pointerDown(100, 100);
+  assert.equal(begun, 1, "远离按钮和鱼的空白按下不该触发收线");
+});
+
+test("收线提示文案：咬钩阶段就提示按住，不再误导玩家点两次", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src/game.js"), "utf8");
+  assert.match(src, /this\.phase === "bite"\) label = "按住收线"/);
 });
 
 test("水下拖动可连续转圈越过 ±1，水面拖动仍夹在有限区间", () => {
@@ -1083,6 +1165,40 @@ test("每个传说/神话生物都有专属特效，不再叠加通用光圈/暗
     && twBody.includes("fade"), "海流用逐段渐隐、线宽收窄的水流线，而非填充色带");
   assert.ok(twBody.includes("glowOrb") && twBody.includes("star("),
     "戟纹辉光+额冠星芒保留");
+});
+
+test("青龙御风特效不用填充绸带，避免手机尺寸下折成生硬色块", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fx = src.slice(src.indexOf("drawSignatureFx(def, x, y, width, opts"));
+  const body = fx.slice(fx.indexOf('case "dragongreen":'));
+  const end = body.indexOf("\n      case \"", 8);
+  const green = body.slice(0, end < 0 ? body.length : end);
+  assert.ok(!green.includes("ribbon("),
+    "青龙不该再用 ribbon 画碧带：路径弯折时法线翻转，缩到手机尺寸就是折角贴纸");
+  assert.ok(green.includes("glowOrb") && green.includes("Math.sin(u * 3.2"),
+    "御风改用点阵光迹，近大远小、缓缓后飘");
+  assert.ok(green.includes("叶尖露珠") && green.includes("中脉"),
+    "叶片保留中脉与叶尖露珠，不是一块纯色纸片");
+});
+
+test("冥海守望者暗影不用 ribbon，回声巨鲸声纹不用弧带，避免硬边色块与假光圈", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fx = src.slice(src.indexOf("drawSignatureFx(def, x, y, width, opts"));
+  const bodyOf = (id) => {
+    const body = fx.slice(fx.indexOf(`case "${id}":`));
+    const end = body.indexOf("\n      case \"", 8);
+    return body.slice(0, end < 0 ? body.length : end);
+  };
+  const demon = bodyOf("abyssdemon");
+  assert.ok(!demon.includes("ribbon("),
+    "守望者暗影不该用 ribbon 填充带——路径弯折会翻出楔形硬边色块");
+  assert.ok(demon.includes("createRadialGradient") && demon.includes("arc("),
+    "改用径向渐变柔光雾团沿曲线排布");
+
+  const echo = bodyOf("echowhale");
+  assert.ok(!echo.includes("arcBand("), "回声巨鲸声纹不该用 arcBand 弧带，会读成假声呐光圈");
+  assert.ok(echo.includes("glowOrb") && echo.includes("ring"),
+    "声纹改用发光点阵，与人鱼/鲸歌的声波表达一致");
 });
 
 test("四条龙背光配色互异，且背光层不画统一规整光环", () => {

@@ -417,9 +417,19 @@ export class FishingGame {
     // 首页、水面、水下都可以左右拖动环视（水下是 360° 全景带滚动）。
     const canLook = !this.popup && (this.screen === "home" || this.screen === "sea");
     this.lookDown = canLook ? { x: point.x, y: point.y, lookX: this.lookX, lookY: this.lookY } : null;
-    if (this.screen === "sea" && !this.popup && this.phase === "tug" && this.pick(point.x, point.y) === "cast") {
-      this.holding = true;
-      playClick();
+    if (this.screen === "sea" && !this.popup) {
+      const id = this.pick(point.x, point.y);
+      if (this.phase === "tug" && id === "cast") {
+        this.holding = true;
+        playClick();
+      } else if (this.phase === "bite" && (id === "cast" || (this.hook
+        && Math.hypot(point.x - this.hook.x, point.y - this.hook.y) < 76))) {
+        // 咬钩后一次按住直接收线：旧版要【点一下开始博弈 → 松手 → 再按住】两步，
+        // 因为 beginTug() 会把 holding 清零，手指第一次点下去根本不算收线。
+        // 这里在按下时就开始 tug，并立刻把按住状态接回来，松手前持续收线。
+        this.beginTug();
+        this.holding = true;
+      }
     }
   }
 
@@ -2311,6 +2321,11 @@ export class FishingGame {
     // 进场先停在水面，看 NPC 完整抛竿；水下视角随时可以切。
     this.view = "above";
     this.save.waterView = "above";
+    // lookX 不存档，但同一会话里上一局转去看别的海面（|lookX|>0.3）会留在这里，
+    // 导致新一局水面前景整块滑出屏幕——默认看不到船和人物，要手动转回去才出现。
+    // 每次进场都归零到钓鱼朝向，保证默认第一眼就是「船+人+竿」的钓鱼视野。
+    this.lookX = 0;
+    this.lookY = 0;
     this.persist();
     this.beginLevel(false);
     this.hintItems();
@@ -3113,15 +3128,34 @@ export class FishingGame {
       ctx.fillRect(0, 0, W, this.H);
       return;
     }
-    const scale = Math.max(W / art.width, this.H / art.height);
-    const dw = art.width * scale;
-    const dh = art.height * scale;
+    // 首页所有 UI（金币卡、右侧球列、开始按钮）都烘焙在这张设计稿里，只能靠整图
+    // 缩放/偏移对齐。设计稿是 1122×1920（9:15.4），真机屏幕更瘦长（如 390×845）；
+    // 若按高度 cover，横向会溢出，右侧球列被切掉一半、左侧金币卡贴边。
+    // 改为按「UI 安全区」限制缩放：设计稿里最外侧 UI 约 x∈[100,1060]，
+    // 让这段完整落在屏幕左右边距内，纵向多出的空白用设计稿顶部云霞/底部水面延伸。
+    const artW = art.width;
+    const artH = art.height;
+    const sideMargin = 10;
+    const uiLeft = 100;
+    const uiRight = 1060;
+    const uiW = uiRight - uiLeft;
+    const scale = Math.min(this.H / artH, (W - sideMargin * 2) / uiW);
+    const dw = artW * scale;
+    const dh = artH * scale;
+    // 让 UI 安全区水平居中：两侧留白相等，右侧球列不会被屏幕边缘裁切。
+    const ox = (W - uiW * scale) / 2 - uiLeft * scale;
+    const oy = (this.H - dh) / 2;
     // 首页是静态主界面：人物、船、鱼竿都画在这一张设计稿里，环视时整图平移
     // 会让前景跟着视角一起动，破坏第三人称"人物钉死"的观感。这里彻底固定，
     // 环视（lookX/lookY）只在水面/水下玩法里生效。
-    const ox = (W - dw) / 2 - 10;
-    const oy = (this.H - dh) / 2;
     ctx.drawImage(art, ox, oy, dw, dh);
+    // 纵向留白用设计稿顶部/底部的窄条延伸，避免露出纯色断层；窄条取自极边缘，
+    // 拉伸后与原图顶/底同色，接缝几乎不可见。
+    if (oy > 0.5) {
+      const edge = 24;
+      ctx.drawImage(art, 0, 0, artW, edge, ox, 0, dw, oy + 1);
+      ctx.drawImage(art, 0, artH - edge, artW, edge, ox, oy + dh - 1, dw, oy + 1);
+    }
     this.homeLayout = { scale, ox, oy };
 
     // 设计稿里的旧标题已在贴图上去掉（用相邻云霞纹理融合，保留原图构图与
@@ -5193,22 +5227,27 @@ export class FishingGame {
         ctx.globalAlpha = alpha * (0.45 + pulse * 0.35);
         glowOrb(ex - dir * r * 0.03, ey - r * 0.05, r * 0.09,
           "rgba(255,252,226,0.9)", "rgba(255,214,138,0.4)", "rgba(255,196,108,0)");
-        // 4) 身侧触须状暗影：填充的渐隐暗带，缓慢摆动，呼应深海守望者形象。
-        for (let i = 0; i < 4; i += 1) {
-          const sw = ctx.createLinearGradient(x, y + r * 0.3, x - dir * r * 1.2, y + r);
-          sw.addColorStop(0, "rgba(96,48,140,0.42)");
-          sw.addColorStop(1, "rgba(60,28,100,0)");
-          const pts = [];
-          for (let j = 0; j <= 10; j += 1) {
-            const u = j / 10;
-            pts.push({
-              x: x - dir * (r * 0.2 + u * r * 1.05) + (i - 1.5) * r * 0.12,
-              y: y + r * 0.3 + Math.sin(u * 4 + t * 1.1 + i * 1.3) * r * 0.22 * u + u * r * 0.4,
-              w: r * (0.055 * (1 - u) + 0.005),
-            });
+        // 4) 身侧触须状暗影：改成一串渐隐的柔光雾团。旧版用 ribbon 填充暗带，
+        //    路径弯折时法线翻转，缩到手机尺寸就变成几条楔形硬边色块（像撕碎的纸片）。
+        //    改用径向渐变雾点沿曲线排布，远端变大变淡，既是"暗影触须"又不会有硬边。
+        for (let i = 0; i < 5; i += 1) {
+          const lane = i - 2;
+          for (let j = 0; j < 6; j += 1) {
+            const u = j / 5;
+            const sx = x - dir * (r * 0.18 + u * r * 1.0) + lane * r * 0.11;
+            const sy = y + r * 0.32 + Math.sin(u * 3.2 + t * 1.1 + i * 1.3) * r * 0.18 * u
+              + u * r * 0.32 + lane * r * 0.05;
+            const sr = r * (0.07 + u * 0.13);
+            const fog = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
+            fog.addColorStop(0, "rgba(112,62,158,0.34)");
+            fog.addColorStop(0.5, "rgba(88,44,132,0.16)");
+            fog.addColorStop(1, "rgba(64,28,104,0)");
+            ctx.globalAlpha = alpha * (1 - u * 0.7) * (0.5 + 0.16 * Math.sin(t * 1.4 + i + j));
+            ctx.fillStyle = fog;
+            ctx.beginPath();
+            ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+            ctx.fill();
           }
-          ctx.globalAlpha = alpha * (0.5 + 0.18 * Math.sin(t * 1.4 + i));
-          ribbon(pts, sw);
         }
         ctx.globalAlpha = alpha;
         break;
@@ -5259,62 +5298,54 @@ export class FishingGame {
         break;
       }
       case "dragongreen": {
-        // 碧海青龙：御风碧带 + 新生叶片 + 叶尖露珠。旧版只有两根细线，缩小后几乎看不见；
-        // 这里改成填充式碧带与放大的叶片，让青龙一眼就有「乘风」的动势。
-        // 1) 两条填充式御风碧带：沿身后翻卷的渐变带，比 stroke 线更饱满。
-        for (let k = 0; k < 2; k += 1) {
-          const wind = ctx.createLinearGradient(x, y, x - dir * r * 1.5, y);
-          wind.addColorStop(0, "rgba(190,255,222,0.92)");
-          wind.addColorStop(0.5, k ? "rgba(126,240,186,0.6)" : "rgba(198,255,228,0.68)");
-          wind.addColorStop(1, "rgba(96,226,174,0)");
-          const pts = [];
-          for (let i = 0; i <= 16; i += 1) {
-            const u = i / 16;
-            pts.push({
-              x: x - dir * (r * 0.5 + u * r * 1.1),
-              y: y + Math.sin(u * 6 + t * 1.6 + k * 2.2) * r * (0.18 + k * 0.05) + (k ? r * 0.2 : -r * 0.16),
-              w: r * (0.075 * (1 - u) + 0.008),
-            });
-          }
-          ctx.globalAlpha = alpha * (0.82 + 0.15 * Math.sin(t * 1.6 + k));
-          ribbon(pts, wind);
+        // 碧海青龙：御风而行。旧版用 ribbon 画两条填充"碧带"，但路径弯折时
+        // 法线翻转，缩到手机尺寸就成了生硬的折角色块，像贴上去的纸片。
+        // 改成点阵风迹 + 沿风翻飞的叶片：光点近大远小、缓缓后飘，读起来是风而不是色带。
+        // 1) 御风点阵：沿龙身后方流动，近端淡入、远端淡出，不会在近处凭空冒出。
+        for (let i = 0; i < 24; i += 1) {
+          const u = ((i / 24) + t * 0.2) % 1;
+          const wx = x - dir * r * (0.3 + u * 1.5);
+          const wy = y + Math.sin(u * 3.2 + t * 1.4) * r * 0.17 - r * 0.05;
+          const fade = Math.min(1, u * 10) * (1 - u);
+          const size = (2.1 + intensity * 1.2) * (1 - u * 0.6) * Math.max(0.72, r / 46);
+          ctx.globalAlpha = alpha * fade * 0.72;
+          glowOrb(wx, wy, size * 2.3,
+            "rgba(230,255,240,0.95)", "rgba(142,240,188,0.46)", "rgba(98,222,170,0)");
         }
-        // 2) 新生叶片：放大的叶形（贝塞尔）+ 中脉 + 叶尖露珠，沿风带翻飞。
-        for (let i = 0; i < 6; i += 1) {
-          const p = (t * 0.3 + i / 6) % 1;
-          const lx = x + dir * r * 0.58 + Math.sin(t * 1.4 + i * 1.7) * r * 0.26 - dir * p * r * 0.7;
-          const ly = y - r * 0.4 - p * r * 0.95;
-          const ls = (5.5 + intensity * 2) * Math.max(0.72, r / 48);
-          const rot = t * 0.9 + i * 1.1;
+        // 2) 新生叶片：沿同一条风迹翻飞，近大远小、顺风向旋转，不再散落成贴纸。
+        for (let i = 0; i < 5; i += 1) {
+          const p = (t * 0.22 + i / 5) % 1;
+          const lx = x - dir * r * (0.32 + p * 1.28);
+          const ly = y + Math.sin(p * 3.2 + t * 1.4) * r * 0.17 - r * 0.08
+            + Math.sin(i * 2.3) * r * 0.13;
+          const ls = (7 + intensity * 2.2) * (1 - p * 0.48) * Math.max(0.76, r / 48);
+          const rot = -dir * (0.45 + p * 0.7) + Math.sin(t * 1.1 + i) * 0.3;
+          const fade = Math.min(1, p * 9) * (1 - p);
           ctx.save();
           ctx.translate(lx, ly);
           ctx.rotate(rot);
-          ctx.globalAlpha = alpha * (1 - p) * 0.92;
+          ctx.globalAlpha = alpha * fade * 0.92;
           const leaf = ctx.createLinearGradient(0, -ls, 0, ls);
-          leaf.addColorStop(0, "rgba(240,255,228,0.96)");
-          leaf.addColorStop(1, "rgba(116,232,170,0.7)");
+          leaf.addColorStop(0, "rgba(244,255,232,0.96)");
+          leaf.addColorStop(1, "rgba(120,230,172,0.68)");
           ctx.fillStyle = leaf;
           ctx.beginPath();
           ctx.moveTo(0, -ls);
-          ctx.quadraticCurveTo(ls * 0.66, 0, 0, ls);
-          ctx.quadraticCurveTo(-ls * 0.66, 0, 0, -ls);
+          ctx.quadraticCurveTo(ls * 0.6, 0, 0, ls);
+          ctx.quadraticCurveTo(-ls * 0.6, 0, 0, -ls);
           ctx.fill();
-          ctx.strokeStyle = "rgba(245,255,236,0.8)";
+          // 中脉：让叶片有结构，不是一块纯色纸片。
+          ctx.strokeStyle = "rgba(248,255,240,0.78)";
           ctx.lineWidth = 0.9;
           ctx.beginPath();
-          ctx.moveTo(0, -ls * 0.75);
-          ctx.lineTo(0, ls * 0.7);
+          ctx.moveTo(0, -ls * 0.7);
+          ctx.lineTo(0, ls * 0.68);
           ctx.stroke();
           ctx.restore();
-        }
-        // 3) 露珠光粒：贴着风带升起的小光点，补满「乘风」的细节。
-        for (let i = 0; i < 7; i += 1) {
-          const p = (t * 0.38 + i / 7) % 1;
-          const px = x - dir * (r * 0.2 + p * r * 1.2) + Math.sin(t * 2 + i * 1.5) * r * 0.1;
-          const py = y + Math.sin(p * 6 + t * 1.6 + i) * r * 0.18 - p * r * 0.5;
-          ctx.globalAlpha = alpha * (1 - p) * 0.85;
-          glowOrb(px, py, (1.8 + (1 - p) * 2) * 2.4,
-            "rgba(240,255,244,0.95)", "rgba(150,248,200,0.55)", "rgba(110,230,170,0)");
+          // 3) 叶尖露珠：贴在叶尖的小光点，随叶片一起明灭。
+          ctx.globalAlpha = alpha * fade * 0.85;
+          glowOrb(lx - Math.sin(rot) * ls * 0.92, ly + Math.cos(rot) * ls * 0.92,
+            ls * 0.34, "rgba(250,255,248,0.96)", "rgba(170,246,212,0.5)", "rgba(120,230,180,0)");
         }
         ctx.globalAlpha = alpha;
         break;
@@ -5456,14 +5487,26 @@ export class FishingGame {
         break;
       }
       case "echowhale": {
-        // 回声巨鲸：从头部向前推出一圈圈可见的声纹（填充弧带而非闭合椭圆），
-        // 每一道随时间向外扩张、逐渐淡出，像鲸歌在深渊里回荡。
-        for (let i = 0; i < 3; i += 1) {
-          const p = (t * 0.3 + i / 3) % 1;
-          const rad = r * (0.45 + p * 1.25);
-          ctx.globalAlpha = alpha * (1 - p) * 0.62;
-          arcBand(x + dir * r * 0.55, y, rad, -Math.PI * 0.42, Math.PI * 0.42,
-            r * (0.05 + (1 - p) * 0.05), i === 1 ? "rgba(190,255,236,0.85)" : "rgba(140,214,255,0.7)");
+        // 回声巨鲸：声纹改用【发光点阵】而非 arcBand 弧带。旧版三条规则同心弧
+        // 在浅色背景上读成"假声呐光圈"；同类声波特效（人鱼/鲸歌）早已改点阵。
+        // 点从头部向前一圈圈扩散，随距离变大变淡、冷暖交替，像鲸歌在深渊回荡。
+        const ex = x + dir * r * 0.55;
+        const ey = y;
+        for (let ring = 0; ring < 3; ring += 1) {
+          const p = (t * 0.3 + ring / 3) % 1;
+          const rad = r * (0.4 + p * 1.25);
+          const count = 7 + ring;
+          for (let k = 0; k < count; k += 1) {
+            const a = -Math.PI * 0.42 + (k / (count - 1)) * Math.PI * 0.84;
+            const px = ex + Math.cos(a) * rad * dir;
+            const py = ey + Math.sin(a) * rad * 0.86;
+            const pr = (1.4 + p * 1.8) * Math.max(0.7, r / 50);
+            ctx.globalAlpha = alpha * (1 - p) * 0.9;
+            glowOrb(px, py, pr * 1.8,
+              ring % 2 ? "rgba(214,255,244,0.96)" : "rgba(158,224,255,0.96)",
+              ring % 2 ? "rgba(140,240,206,0.5)" : "rgba(120,196,250,0.5)",
+              ring % 2 ? "rgba(96,220,180,0)" : "rgba(96,166,246,0)");
+          }
         }
         ctx.globalAlpha = alpha;
         break;
@@ -10849,7 +10892,7 @@ export class FishingGame {
     else if (this.phase === "dropping") label = "钩下沉中…";
     else if (this.phase === "idle" || this.phase === "casting") label = "抛钩";
     else if (this.phase === "waiting") label = "重抛";
-    else if (this.phase === "bite") label = "收线！";
+    else if (this.phase === "bite") label = "按住收线";
     else if (tug) {
       if (!this.holding) label = "按住收线";
       else if (this.tug && this.tug.inZone) label = "出水区·稳住";

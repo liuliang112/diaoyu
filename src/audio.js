@@ -21,8 +21,27 @@ function urlOf(file) {
   return globalThis.wx ? path : `/${path}`;
 }
 
-async function probe(url) {
-  if (globalThis.wx) return true;
+/**
+ * 探测音频文件是否真实存在，不存在就不要创建播放器。
+ * 微信端不能无条件返回 true：给缺失的 src 设进 InnerAudioContext，
+ * 开发者工具会刷一屏 "xxx not found" 红字。当前包里只有 bgm_sea.mp3，
+ * click/bite/success/escape 四个音效文件尚未产出，探测到缺失就跳过。
+ * BGM 确定随分包打包（见 build-wechat.mjs），探测能力不足时仍照常加载，
+ * 避免基础库差异导致背景音乐失效。
+ */
+async function probe(url, name) {
+  if (globalThis.wx) {
+    const fs = globalThis.wx.getFileSystemManager?.();
+    if (typeof fs?.accessSync === "function") {
+      try {
+        fs.accessSync(url);
+        return true;
+      } catch {
+        return name === "bgm";
+      }
+    }
+    return name === "bgm";
+  }
   try {
     const response = await fetch(url, { method: "HEAD" });
     return response.ok;
@@ -36,7 +55,7 @@ export async function primeAudio() {
     let url = "";
     for (const file of files) {
       const candidate = urlOf(file);
-      if (await probe(candidate)) {
+      if (await probe(candidate, name)) {
         url = candidate;
         break;
       }
