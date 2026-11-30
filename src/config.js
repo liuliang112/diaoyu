@@ -89,6 +89,7 @@ export const FISH = [
   F("hermitcrab", "寄居蟹", "small", 9, "shallow", "0–20m", 12, { art: CRE("hermitcrab"), displayWidth: 122, bodySize: "mini", speed: 82, desc: "腹部柔软没有硬壳，必须借用空螺壳保护自己；长大后就换更大的壳，常为壳争斗。" }),
   F("pufferfish", "河豚", "mid", 20, "shallow", "1–30m", 8, { progressBias: 0.8, faceRight: false, art: CRE("pufferfish"), displayWidth: 148, bodySize: "small", speed: 108, desc: "受到威胁会吞水或空气鼓胀身体，让捕食者难以下咽。多数种类体内含河豚毒素，能致命。" }),
   F("turtle", "绿海龟", "rare", 50, "shallow", "0–20m", 5, { progressBias: 3, art: CRE("turtle"), displayWidth: 214, bodySize: "large", speed: 132, desc: "濒危海龟，成年后主要以海草为食。雌龟会回到出生的沙滩产卵，依靠地磁场辨认归途。" }),
+  F("sandlance", "银针鱼", "small", 12, "shallow", "1–20m", 22, { art: CRE("sandlance"), displayWidth: 145, bodySize: "small", speed: 150, desc: "细长如银针的小型鱼类，常成群贴近浅滩沙底游动，遇惊便迅速钻入沙中藏身。" }),
 
   // ── 珊瑚礁 5–40m：透光层里物种最密集的立体栖息地 ──
   F("pink", "粉拟花鮨", "small", 8, "coral", "5–40m", 24, { art: "fish_pink", displayWidth: 126, bodySize: "mini", speed: 128, desc: "珊瑚礁常见的群游小鱼，常悬在礁盘上方捕食随水漂来的浮游动物，受惊立刻缩回礁缝。" }),
@@ -99,6 +100,7 @@ export const FISH = [
   F("lobster", "锦绣龙虾", "rare", 55, "coral", "5–40m", 7, { progressBias: 2.5, art: CRE("lobster"), displayWidth: 184, bodySize: "medium", speed: 96, desc: "夜行性甲壳动物，白天躲在礁洞，夜里用触须和步足上的化学感受器寻找食物与配偶。" }),
   F("seahorse2", "叶海龙", "rare", 60, "coral", "5–30m", 6, { progressBias: 3, faceRight: false, art: CRE("seahorse2"), displayWidth: 140, bodySize: "small", speed: 58, desc: "澳洲南部特有，体表叶片状附肢模仿海藻，是著名的伪装大师；同样由雄性负责孵卵。" }),
   F("crownjelly", "冠水母", "rare", 98, "coral", "20–40m", 7, { progressBias: 2, art: CRE("crownjelly"), displayWidth: 170, bodySize: "medium", speed: 78, desc: "钵水母纲，伞顶有皇冠状沟纹。触手上的刺细胞能捕食浮游动物，人在浅海碰到会感到刺痛。" }),
+  F("coralgoby", "珊瑚虾虎", "small", 14, "coral", "5–30m", 20, { art: CRE("coralgoby"), displayWidth: 138, bodySize: "small", speed: 112, desc: "珊瑚礁里最常见的小型鱼之一，喜欢趴在珊瑚枝上，用腹鳍牢牢吸住礁面，不被水流冲走。" }),
 
   // ── 陆架透光层 50–200m：仍能见到阳光的开阔水域，大型洄游动物 ──
   F("grouper", "岩灰鲈", "mid", 22, "blue", "30–100m", 22, { faceRight: false, art: "fish_grouper", displayWidth: 184, bodySize: "medium", speed: 150, desc: "鮨科石斑鱼类，伏在岩礁上伏击猎物。口大、胃能扩张，可以吞下接近自身体型的鱼。" }),
@@ -112,6 +114,7 @@ export const FISH = [
   F("squid", "乌贼", "mid", 30, "blue", "20–200m", 16, { progressBias: 0.8, art: CRE("squid"), displayWidth: 164, bodySize: "medium", speed: 158, desc: "头足类，遇到危险会喷墨掩护逃跑，还能靠色素细胞瞬间改变体色融入背景。" }),
   F("ray", "蝠鲼", "rare", 65, "blue", "5–120m", 8, { faceRight: false, progressBias: 2.5, art: CRE("ray"), displayWidth: 200, bodySize: "large", speed: 146, desc: "胸鳍展开像翅膀，靠上下摆动在水中「飞翔」。性情温和，用头鳍把浮游生物拨进嘴里。" }),
   F("kingcrab", "帝王蟹", "rare", 70, "blue", "30–220m", 6, { progressBias: 3, art: CRE("kingcrab"), displayWidth: 190, bodySize: "large", speed: 88, desc: "生活在寒冷高纬海域的深海蟹，腿跨度可达 1.8 米，能忍受低温和低氧环境。" }),
+  F("bluebill", "蓝枪鱼", "mid", 40, "blue", "20–200m", 14, { art: CRE("bluebill"), displayWidth: 180, bodySize: "medium", speed: 206, desc: "旗鱼科的大型洄游鱼，上颚延长成枪状长吻，背鳍高耸如帆，是海洋中最快的游泳者之一。" }),
 
   // ── 暮光带 200–1000m：光线微弱，生物发光开始普遍 ──
   F("red", "赤焰鱼", "mid", 34, "deep", "200–700m", 20, { art: "fish_red", displayWidth: 164, bodySize: "medium", speed: 168, desc: "深红色在弱光下几乎等同黑色，能帮助它隐藏身形悄悄靠近猎物——这是深海常见的「红色隐身术」。" }),
@@ -123,6 +126,7 @@ export const FISH = [
   F("frilled", "皱鳃鲨", "rare", 75, "deep", "500–1000m", 6, { faceRight: false, progressBias: 2.5, art: CRE("frilled"), displayWidth: 210, bodySize: "large", speed: 156, desc: "十分原始的鲨鱼，牙齿能像折刀一样翻折。鳃裂间有褶皱，缓慢游动伏击猎物。" }),
   F("sternoptyx", "褶胸鱼", "mid", 32, "deep", "400–1000m", 15, { faceRight: false, progressBias: 0.4, art: CRE("sternoptyx"), displayWidth: 116, bodySize: "mini", speed: 146, desc: "身体侧扁如斧，腹部发光器向下照射，用来抹去自己从下方看上去的影子。" }),
   F("orca", "虎鲸", "rare", 125, "deep", "0–1000m", 5, { progressBias: 3, art: CRE("orca"), displayWidth: 265, bodySize: "giant", speed: 186, desc: "海豚科最大的成员，不同族群有各自的方言和捕猎传统，会用回声定位精确锁定猎物。" }),
+  F("barreleye", "桶眼鱼", "mid", 44, "deep", "400–900m", 16, { art: CRE("barreleye"), displayWidth: 145, bodySize: "small", speed: 116, desc: "头部是一个完全透明的圆顶，两只绿色管状眼睛藏在里面朝上看，能透过头顶发现猎物。" }),
 
   // ── 午夜带 1000–4000m：阳光完全消失，生物发光是主要光源 ──
   F("cyan", "琥珀鱼", "mid", 32, "abyss", "1000–2500m", 18, { art: "fish_cyan", displayWidth: 162, bodySize: "medium", speed: 166, desc: "半透明的体表能让微弱生物光穿过，在漆黑水体中只留下模糊轮廓，有助于隐藏。" }),
@@ -131,6 +135,7 @@ export const FISH = [
   F("vampire", "吸血乌贼", "mid", 48, "abyss", "600–3000m", 14, { progressBias: 0.8, art: CRE("vampire"), displayWidth: 160, bodySize: "medium", speed: 144, desc: "其实以沉降的有机碎屑为食，并不吸血。受惊时腕足翻转成带刺的「菠萝」姿态防御。" }),
   F("anglerfish", "鮟鱇鱼", "rare", 90, "abyss", "1000–4000m", 8, { faceRight: false, progressBias: 3, art: CRE("anglerfish"), displayWidth: 168, bodySize: "medium", speed: 128, desc: "背鳍特化成发光的「钓竿」，里面共生着发光细菌。深海种类中雄性会寄生在雌性身上。" }),
   F("deepray", "深海鳐", "rare", 88, "abyss", "1000–4000m", 7, { faceRight: false, progressBias: 2.8, art: CRE("deepray"), displayWidth: 210, bodySize: "large", speed: 132, desc: "贴着海底滑行，靠壶腹感应猎物肌肉的电信号，即使全黑也能精准定位藏在泥沙里的动物。" }),
+  F("blackswallower", "黑吞鱼", "mid", 42, "abyss", "1000–3000m", 17, { art: CRE("blackswallower"), displayWidth: 148, bodySize: "small", speed: 130, desc: "通体漆黑、嘴巴大得不合比例，能整条吞下比自己还大的鱼，胃会像气球一样鼓起。" }),
 
   // ── 深渊与海沟 4000–11000m：极高水压、接近冰点，只有少数特化物种 ──
   F("gold", "深渊狮子鱼", "rare", 120, "glow", "6000–8200m", 20, { progressBias: 0.5, art: "fish_gold", displayWidth: 162, bodySize: "medium", speed: 204, desc: "已知栖息最深的鱼类之一，身体半透明、骨骼轻而柔软，靠特殊蛋白质在八百个大气压下维持细胞功能。" }),
@@ -139,6 +144,7 @@ export const FISH = [
   F("deepangler", "深海鮟鱇", "rare", 130, "glow", "3000–6000m", 8, { faceRight: false, progressBias: 3, art: CRE("deepangler"), displayWidth: 172, bodySize: "medium", speed: 120, desc: "比浅海同类更依赖发光诱饵；在食物稀少的深渊，能一次吞下接近自身体积的猎物。" }),
   F("dumbo", "小飞象章鱼", "mid", 50, "glow", "3000–7000m", 12, { progressBias: 1, art: CRE("dumbo"), displayWidth: 142, bodySize: "small", speed: 112, desc: "头两侧的鳍状耳能像翅膀一样扇动游泳，是生活在数千米深处的章鱼，以小型甲壳类为食。" }),
   F("blackdragon", "黑龙鱼", "mid", 46, "glow", "1000–5000m", 14, { faceRight: false, progressBias: 0.6, art: CRE("blackdragon"), displayWidth: 170, bodySize: "medium", speed: 158, desc: "黑色体表点缀发光斑点，雌鱼下颌有一根发光的「胡须」，用来引诱好奇的猎物靠近。" }),
+  F("hadalgoby", "海沟盲虾虎", "mid", 48, "glow", "6000–8200m", 16, { art: CRE("hadalgoby"), displayWidth: 146, bodySize: "small", speed: 108, desc: "生活在超深渊带的半透明小鱼，眼睛几乎退化，靠侧线感知水流与猎物，是海沟里少见的定居鱼类。" }),
 
   // ── 神话生物：每个海域一只「海之顶点」，比传说更稀有、奖励更高 ──
   F("dragongreen", "碧海青龙", "myth", 280, "shallow", "0–50m", 0.62, { progressBias: 6, art: CRE("dragongreen"), displayWidth: 360, bodySize: "immense", speed: 172, zone: "神话 · 透光层近岸", region: "东亚沿海神话", desc: "源自东亚海龙传说，被想象成掌管近岸风浪的碧色蛟龙。现实中皇带鱼因细长如带、偶现浅滩，常被视为它的原型。" }),
@@ -147,6 +153,11 @@ export const FISH = [
   F("leviathan", "深渊利维坦", "myth", 580, "deep", "200–1000m", 0.52, { progressBias: 6, art: CRE("leviathan"), displayWidth: 430, bodySize: "colossal", speed: 164, zone: "神话 · 暮光带", region: "古代海怪传说", desc: "古老传说中盘踞深海的巨大海蛇。暮光带的光线刚好照亮它身上的纹路，像一串会游动的古老符文。" }),
   F("dragoncandle", "烛阴冥龙", "myth", 520, "abyss", "1000–4000m", 0.62, { progressBias: 6, art: CRE("dragoncandle"), displayWidth: 372, bodySize: "colossal", speed: 150, zone: "神话 · 午夜带深海", region: "深海神话", desc: "传说中口衔烛火、照亮幽暗深渊的冥龙。深海鮟鱇头顶的发光诱饵，正是这一意象的现实来源。" }),
   F("dragonwhale", "星河龙鲸", "myth", 680, "glow", "4000–11000m", 0.46, { progressBias: 6, art: CRE("dragonwhale"), displayWidth: 445, bodySize: "colossal", speed: 148, zone: "神话 · 超深渊带", region: "星空鲸落传说", desc: "传说里背上驮着一整片星图的温柔巨兽。它慢慢划过海沟时，身上的光点会短暂照亮深渊，像一场移动的星空。" }),
+  F("coralkirin", "珊瑚麒麟", "myth", 470, "coral", "5–40m", 0.54, { progressBias: 6, art: CRE("coralkirin"), displayWidth: 350, bodySize: "immense", speed: 126, zone: "神话 · 透光层珊瑚礁", region: "珊瑚海神话", desc: "珊瑚礁里传说中的瑞兽，头上生着珊瑚枝般的角。渔人说它游过的礁盘会重新抽芽，是珊瑚复苏的吉兆。" }),
+  F("tridentwhale", "海皇戟鲸", "myth", 540, "blue", "50–200m", 0.5, { progressBias: 6, art: CRE("tridentwhale"), displayWidth: 400, bodySize: "colossal", speed: 138, zone: "神话 · 透光层大陆架", region: "海洋王权传说", desc: "传说中执掌海域的鲸王，肩侧浮着金色三叉戟纹，额上戴珍珠冠。它巡过时，成群的鱼会自觉让出航道。" }),
+  F("duskserpent", "幽蓝海鲲", "myth", 560, "deep", "200–1000m", 0.52, { progressBias: 6, art: CRE("duskserpent"), displayWidth: 380, bodySize: "colossal", speed: 150, zone: "神话 · 暮光带", region: "鲲鹏化生传说", desc: "取意「鲲化为鹏」：传说它能在这层微光里展翼，鱼身生羽、扶摇而上。暮光带是它蜕变前停留的地方。" }),
+  F("midnightwhale", "冥夜龙鲸", "myth", 540, "abyss", "1000–4000m", 0.56, { progressBias: 6, art: CRE("midnightwhale"), displayWidth: 392, bodySize: "colossal", speed: 142, zone: "神话 · 午夜带深海", region: "烛火引路传说", desc: "传说中额顶悬着一簇不灭烛焰的龙首巨鲸，替迷途的深海生物照亮归路。深海鮟鱇的发光诱饵正是它的现实投影。" }),
+  F("echowhale", "回声巨鲸", "myth", 620, "glow", "4000–11000m", 0.48, { progressBias: 6, art: CRE("echowhale"), displayWidth: 420, bodySize: "colossal", speed: 138, zone: "神话 · 超深渊带", region: "鲸歌回声传说", desc: "传说它把一生的鲸歌都凝在身上，化作一圈圈看得见的光纹。它一发声，整条海沟都会跟着轻轻回响。" }),
 
   // ── 传说生物：各海域次一级的传说精灵，出现率略高于神话、奖励略低 ──
   F("mermaid", "人鱼歌姬", "legend", 260, "shallow", "0–50m", 1.2, { progressBias: 4.5, art: CRE("mermaid"), displayWidth: 310, bodySize: "immense", speed: 152, zone: "传说 · 透光层近岸", region: "世界海洋传说", desc: "海面最温柔的传说，据说会在黄昏用歌声引路。这里的歌姬不会把船带向礁石，只会给晚归的渔人指回港湾。" }),
@@ -154,6 +165,8 @@ export const FISH = [
   F("tidewraith", "潮汐海妖", "legend", 340, "blue", "50–200m", 0.9, { progressBias: 4.5, art: CRE("tidewraith"), displayWidth: 410, bodySize: "colossal", speed: 158, zone: "传说 · 透光层大陆架", region: "风暴海传说", desc: "传说中水手敬畏的潮汐精灵，龙首人身、身缠绕着海流。它掀起风浪，也为迷航的船推开乌云。" }),
   F("abyssdemon", "冥海守望者", "legend", 480, "abyss", "1000–4000m", 0.7, { progressBias: 4.5, art: CRE("abyssdemon"), displayWidth: 330, bodySize: "immense", speed: 128, zone: "传说 · 午夜带深海", region: "深渊守护灵传说", desc: "传说中独眼的深海守望者，额前挂着一枚小灯。它并不危险，只是替人类守着那些永远不会有人到达的海沟。" }),
   F("dragonstar", "星辉海龙", "legend", 380, "glow", "4000–11000m", 0.9, { progressBias: 4.5, art: CRE("dragonstar"), displayWidth: 358, bodySize: "immense", speed: 184, zone: "传说 · 超深渊带", region: "深海星空神话", desc: "传说中身披星尘、游弋于海沟最深处的神龙。它寄托着人们对未知深渊的遐想，真实世界里并没有这种生物。" }),
+  F("sunfins", "金帆鱼", "legend", 250, "shallow", "0–50m", 1.05, { progressBias: 4.5, art: CRE("sunfins"), displayWidth: 300, bodySize: "immense", speed: 174, zone: "传说 · 透光层近岸", region: "向日葵海传说", desc: "传说里背帆吸饱阳光的金色灵鱼，游过的地方水面会泛起一片碎金。渔人视它为晴好天气的征兆。" }),
+  F("starchart", "星图鱼", "legend", 400, "glow", "4000–11000m", 0.85, { progressBias: 4.5, art: CRE("starchart"), displayWidth: 336, bodySize: "immense", speed: 160, zone: "传说 · 超深渊带", region: "星座海图传说", desc: "身上的鳞片排列成一幅活的海图，点与点相连正是天上的星座。传说它替远航者记住回家的方向。" }),
 ];
 
 export const SEA_INFO = {
@@ -166,13 +179,15 @@ export const SEA_INFO = {
 };
 
 /** 海域档位：目标条数、咬钩概率、关卡范围。 */
+// 咬钩基础率刻意压低：一竿现在包含「下沉 + 8 秒停留 + 收线」，
+// 若仍保持过去 64%~84% 的咬钩率，玩家几乎每次刚落钩就中鱼，节奏会太密。
 const BANDS = [
-  { max: 10,  sea: "shallow", goal: 3, bite: 0.84 },
-  { max: 22,  sea: "coral",   goal: 3, bite: 0.80 },
-  { max: 40,  sea: "blue",    goal: 4, bite: 0.76 },
-  { max: 62,  sea: "deep",    goal: 4, bite: 0.72 },
-  { max: 84,  sea: "abyss",   goal: 5, bite: 0.68 },
-  { max: 100, sea: "glow",    goal: 5, bite: 0.64 },
+  { max: 10,  sea: "shallow", goal: 3, bite: 0.55 },
+  { max: 22,  sea: "coral",   goal: 3, bite: 0.50 },
+  { max: 40,  sea: "blue",    goal: 4, bite: 0.46 },
+  { max: 62,  sea: "deep",    goal: 4, bite: 0.42 },
+  { max: 84,  sea: "abyss",   goal: 5, bite: 0.38 },
+  { max: 100, sea: "glow",    goal: 5, bite: 0.34 },
 ];
 
 export const LEVEL_COUNT = 100;

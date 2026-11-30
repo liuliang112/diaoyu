@@ -208,7 +208,7 @@ function drawBars(ctx) {
   roundRect(ctx, SHARE_W / 2 - 150, 34, 300, 62, 31);
   ctx.fill();
   ctx.restore();
-  centerText(ctx, "欢乐海钓", SHARE_W / 2, 66, 34, "#fff8e6", "700");
+  centerText(ctx, "海钓小乐园", SHARE_W / 2, 66, 34, "#fff8e6", "700");
 
   // 底部行动条
   const barY = SHARE_H - 104;
@@ -262,7 +262,7 @@ export function drawShareCard(ctx, fish, art, seaName) {
 /** 生成分享标题文案：稀有度越高越有炫耀感。 */
 export function shareTitle(fish) {
   const tierLabel = TIER_LABEL[fish?.tier] || "普通";
-  const parts = ["我在《欢乐海钓》钓到了"];
+  const parts = ["我在《海钓小乐园》钓到了"];
   if (fish?.tier === "legend" || fish?.tier === "myth") parts.push("超稀有的");
   else if (fish?.tier === "rare") parts.push("稀有的");
   parts.push(`${fish?.name || "大鱼"}！`);

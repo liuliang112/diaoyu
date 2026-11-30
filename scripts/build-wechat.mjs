@@ -1,23 +1,18 @@
 import { build } from "esbuild";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import process from "node:process";
 import sharp from "sharp";
 import { TEXTURE_FILES } from "../src/config.js";
 
 const outdir = "dist-wechat";
-let appid = process.env.WECHAT_APP_ID || "";
-if (!appid) {
-  try {
-    const previous = JSON.parse(await readFile(`${outdir}/project.config.json`, "utf8"));
-    if (previous.appid && previous.appid !== "touristappid") appid = previous.appid;
-  } catch {
-    // 第一次构建还没有工程配置。
-  }
-}
-if (!appid) appid = "touristappid";
+// 本项目（海钓小乐园）的小游戏 AppID，写死避免每次构建后要在开发者工具里重填。
+const WECHAT_APP_ID_FIXED = "wx5305bcd24d5b2f87";
+let appid = process.env.WECHAT_APP_ID || WECHAT_APP_ID_FIXED;
 
 await mkdir(outdir, { recursive: true });
+// 先清空旧 res，避免已弃用贴图（如旧版 pano_above.png）残留在分包里撑大体积。
+await rm(`${outdir}/res`, { recursive: true, force: true });
 await build({
   entryPoints: ["src/wechat-entry.js"],
   bundle: true,
@@ -39,7 +34,7 @@ await writeFile(`${outdir}/game.json`, `${JSON.stringify({
 
 await writeFile(`${outdir}/project.config.json`, `${JSON.stringify({
   appid,
-  projectname: "huanle-haidiao",
+  projectname: "haidiaoxiaoleyuan",
   compileType: "game",
   setting: { es6: true, minified: false, urlCheck: false },
 }, null, 2)}\n`);
@@ -81,5 +76,8 @@ try {
 } catch {
   // 还没有音频文件。
 }
+// 微信平台要求：每个分包根目录必须存在入口 game.js，否则报
+//「未找到 ["subpackages"][0]["root"] 对应的 /res/game.js 文件」。本分包只装静态资源，写个空入口即可。
+await writeFile(`${outdir}/res/game.js`, "// 贴图分包入口：仅含静态资源，无需执行逻辑（平台要求分包根目录存在 game.js）。\n");
 console.log(`微信小游戏构建完成：${outdir}`);
 console.log(`贴图压缩：${(srcBytes / 1048576).toFixed(1)}MB → ${(outBytes / 1048576).toFixed(1)}MB，已配置为 res 分包`);

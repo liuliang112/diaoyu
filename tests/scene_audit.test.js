@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import { FISH, TEXTURE_FILES } from "../src/config.js";
-import { anglerForeground, grabAnchor, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
+import { HOOK_EYE, HOOK_TIP, anglerForeground, grabAnchor, isDirectionalSwimmer, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
 import { FishingGame } from "../src/game.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -117,6 +117,18 @@ test("全部生物嘴/抓钩锚点落在图片内，抓钩类不误用嘴锚点"
   assert.ok(mouthAnchor("cre_leviathan").x > 0.85);
   assert.ok(mouthAnchor("cre_orca").x > 0.85);
   assert.ok(mouthAnchor("cre_humpback").x < 0.15);
+});
+
+test("网格贴图接缝修复：clip 按三角形重心微量外扩重叠，不按整图中心比例外扩", () => {
+  const full = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const src = full.slice(
+    full.indexOf("  drawMeshTriangles("),
+    full.indexOf("  drawHumanoidSwim("),
+  );
+  assert.ok(src.includes("const seam = 0.75"), "固定像素外扩，避免离中心越远缝越大");
+  assert.ok(src.includes("const gx = (p0.x + p1.x + p2.x) / 3"), "按自身重心外扩，相邻三角形重叠盖住缝");
+  assert.ok(!src.includes("(p.x - centerX) * puff"), "不能再按整图中心比例外扩——会露出深色网格线");
+  assert.ok(src.includes("const pad = 4"), "源纹理 pad 覆盖外扩，不露底色");
 });
 
 test("侧身鱼摆尾网格在整段相位内不退化、不裂缝", () => {
@@ -266,7 +278,7 @@ test("每种生物咬钩姿态都能把自身嘴/手锚点精确对准钩尖", (
       const anchor = pose.grab ? { x: pose.grab.x, y: pose.grab.y } : pose.mouth;
       assert.ok(anchor.x >= 0 && anchor.x <= 1 && anchor.y >= 0 && anchor.y <= 1,
         `${fish.id} 咬钩锚点在贴图内`);
-      const tipDX = (0.03 - 0.7) * 34;
+      const tipDX = (HOOK_TIP.x - HOOK_EYE.x) * 34;
       const expectedTipX = 268 + (headRight === false ? -tipDX : tipDX);
       assert.ok(Math.abs(pose.tipX - expectedTipX) < 1e-6, `${fish.id} 钩尖与钩子朝向一致`);
     }
@@ -413,6 +425,7 @@ test("首页是静态主界面：环视 lookX/lookY 不平移设计稿，人物�
     get(t, k) {
       if (k === "drawImage") return (...a) => draws.push(a.slice(1));
       if (k === "createLinearGradient" || k === "createRadialGradient") return () => ({ addColorStop: noop });
+      if (k === "measureText") return (s) => ({ width: String(s).length * 10 });
       return noop;
     },
     set(t, k, v) { t[k] = v; return true; },
@@ -486,9 +499,9 @@ test("水母用侧边触手卷钩：钩尖落在触须上，伞盖让开从上�
     game.images = { hook: hookArt, [spec.art]: { width: 512, height: 512 } };
     for (const headRight of [true, false]) {
       const p = game.hookPose(def, headRight);
-      const tipDX = (0.03 - 0.7) * hw;
+      const tipDX = (HOOK_TIP.x - HOOK_EYE.x) * hw;
       const tipX = game.hook.x + (headRight === false ? -tipDX : tipDX);
-      const tipY = game.hook.y + (0.68 - 0.14) * hh;
+      const tipY = game.hook.y + (HOOK_TIP.y - HOOK_EYE.y) * hh;
       // 钩尖必须落在水母图的中轴触须束（x≈0.5、y≈0.68），
       // 不能像旧版那样甩到图底外（y≈0.93）看着钩在旁边。
       const u = (tipX - p.cx) / p.width + 0.5;
@@ -1021,13 +1034,15 @@ test("烛阴冥龙按祥瑞系渲染火焰特效，不再落入暗色恐怖系",
   assert.ok(!dread.includes('"dragoncandle"'), "烛阴冥龙不应再走暗涡/黑雾特效");
   assert.ok(sacred.includes('"dragoncandle"'), "烛阴冥龙应走暖金光轮+火烬特效");
   const fx = src.slice(src.indexOf('case "dragoncandle": {'), src.indexOf('case "dragonwhale": {'));
-  assert.ok(fx.includes("createRadialGradient"), "口衔烛火应有可见的暖焰光晕");
-  assert.ok((fx.match(/for \(let i = 0; i < 10;/g) || []).length > 0, "火烬数量足够在缩小时看清");
+  assert.ok(fx.includes("createLinearGradient"), "烛焰火舌应有暖色渐变");
+  assert.ok(fx.includes("火舌") && !fx.includes("ctx.ellipse"), "火焰不能画成假椭圆圈");
+  assert.ok((fx.match(/for \(let i = 0; i < 9;/g) || []).length > 0, "火星数量足够在缩小时看清");
 });
 
 const HIGH_TIER_IDS = [
   "oarfish", "dragongreen", "coralqueen", "kraken", "leviathan", "dragoncandle",
   "dragonwhale", "mermaid", "coralfairy", "tidewraith", "abyssdemon", "dragonstar",
+  "sunfins", "coralkirin", "tridentwhale", "duskserpent", "midnightwhale", "echowhale", "starchart",
 ];
 
 test("每个传说/神话生物都有专属特效，不再叠加通用光圈/暗涡层", () => {
@@ -1050,6 +1065,8 @@ test("每个传说/神话生物都有专属特效，不再叠加通用光圈/暗
     kraken: "墨云", leviathan: "符文", oarfish: "绸带", tidewraith: "旋涡",
     abyssdemon: "独眼", dragoncandle: "烛火", dragonwhale: "鲸歌",
     dragonstar: "星轨", dragongreen: "碧带",
+    sunfins: "碎金", coralkirin: "珊瑚新枝", tridentwhale: "三叉戟",
+    duskserpent: "羽状光羽", midnightwhale: "烛焰", echowhale: "声纹", starchart: "点亮",
   };
   for (const [id, token] of Object.entries(expect)) {
     const body = fx.slice(fx.indexOf(`case "${id}":`));
@@ -1057,6 +1074,15 @@ test("每个传说/神话生物都有专属特效，不再叠加通用光圈/暗
     assert.ok(body.slice(0, next < 0 ? body.length : next).includes(token),
       `${id} 专属特效应包含「${token}」`);
   }
+  // 海皇戟鲸：向前推的是半透明海流线（逐段渐隐、末端收细），不是彩色实心飘带。
+  const tw = fx.slice(fx.indexOf('case "tridentwhale":'));
+  const twBody = tw.slice(0, tw.indexOf("\n      case \"", 8));
+  assert.ok(!twBody.includes("ribbon("), "戟鲸不该再画彩色实心飘带");
+  assert.ok(!twBody.includes("tridentGhost("), "三叉戟已还原到贴图上，不再画虚影");
+  assert.ok(twBody.includes("stroke(") && twBody.includes("lineWidth")
+    && twBody.includes("fade"), "海流用逐段渐隐、线宽收窄的水流线，而非填充色带");
+  assert.ok(twBody.includes("glowOrb") && twBody.includes("star("),
+    "戟纹辉光+额冠星芒保留");
 });
 
 test("四条龙背光配色互异，且背光层不画统一规整光环", () => {
@@ -1099,5 +1125,48 @@ test("金鱼系列贴图没有白底抠图残留", async () => {
     }
     assert.ok(boundary > 0, `${id} 贴图应包含轮廓像素`);
     assert.ok(white / boundary < 0.2, `${id} 轮廓白边残留过多：${white}/${boundary}`);
+  }
+});
+
+test("本轮AI新绘13款贴图：头右尾左、身体尾巴水平、无白底残留", async () => {
+  const ids = [
+    "sandlance", "coralgoby", "bluebill", "barreleye", "blackswallower", "hadalgoby",
+    "sunfins", "starchart", "coralkirin", "tridentwhale", "duskserpent", "midnightwhale", "echowhale",
+  ];
+  // 游动方向必须跟随贴图头部：13 款全是头右尾左的方向性生物，不能随机给 dir 倒着游。
+  for (const id of ids) {
+    const def = FISH.find((f) => f.id === id);
+    assert.ok(def, `${id} 应登记在图鉴配置里`);
+    assert.notEqual(def.faceRight, false, `${id} 贴图头在右，faceRight 不应为 false`);
+    assert.ok(isDirectionalSwimmer(`cre_${id}`), `${id} 应为方向性游动生物，不会倒着游`);
+    assert.equal(swimArtFacing(`cre_${id}`), true, `${id} 游动贴图朝向应为右`);
+  }
+  for (const id of ids) {
+    const file = path.join(ROOT, "public", "res", "textures", "creatures", `${id}.png`);
+    const { data, info } = await sharp(file).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const w = info.width; const h = info.height; const ch = info.channels;
+    const at = (x, y, k) => data[(y * w + x) * ch + k];
+    const opaque = (x, y) => at(x, y, 3) > 40;
+    // 内容左右边界
+    let minX = w; let maxX = 0;
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
+      if (opaque(x, y)) { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+    }
+    const span = maxX - minX;
+    assert.ok(span > w * 0.4, `${id} 内容不应过小`);
+    // 尾柄根部窄带（内容最左 8%~16%，避开张开的尾鳍叶）的 alpha 重心贴近水平中线。
+    // 不能用整段躯干的重心：巨大背帆/翅膀会把 alpha 重心拉偏，误判成尾巴上翘。
+    const sx0 = Math.round(minX + span * 0.08);
+    const sx1 = Math.round(minX + span * 0.16);
+    let sum = 0; let count = 0;
+    for (let y = 0; y < h; y += 1) for (let x = sx0; x < sx1; x += 1) {
+      if (opaque(x, y)) { sum += y; count += 1; }
+    }
+    const tailY = count ? sum / count : h / 2;
+    assert.ok(Math.abs(tailY - h / 2) < h * 0.13, `${id} 尾柄应贴近水平中线（${tailY.toFixed(1)} / ${h / 2}）`);
+    // 四角必须透明：白底已抠净
+    for (const [cx, cy] of [[2, 2], [w - 3, 2], [2, h - 3], [w - 3, h - 3]]) {
+      assert.ok(!opaque(cx, cy), `${id} 四角应透明，不能有白底残留`);
+    }
   }
 });

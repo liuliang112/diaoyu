@@ -102,7 +102,7 @@ test("概率页读数与运行时使用同一套公式", () => {
 
 test("神话名单覆盖各海域，且每条都能被图鉴概率表索引", () => {
   const myths = FISH.filter((f) => f.tier === "myth");
-  assert.equal(myths.length, 6);
+  assert.ok(myths.length >= 6);
   assert.deepEqual([...new Set(myths.map((f) => f.sea))].sort(), ["abyss", "blue", "coral", "deep", "glow", "shallow"]);
   for (const level of [1, 12, 26, 45, 70, 92]) {
     const seaMyths = fishForSea(levelDef(level).sea).filter((f) => f.tier === "myth");

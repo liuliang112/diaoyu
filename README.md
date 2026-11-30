@@ -1,4 +1,4 @@
-# 欢乐海钓
+# 海钓小乐园
 
 和塔吊叠叠乐同一套技术：Vite 预览，Canvas 绘制，微信小游戏用 esbuild 打包。不需要 Cocos Creator。
 

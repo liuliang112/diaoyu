@@ -29,7 +29,7 @@ export const GEAR_DEFS = [
     id: "hook",
     name: "鱼钩",
     desc: "钩得更牢，鱼挣扎时不容易脱钩",
-    effect: (lv) => `挣扎回拽 -${Math.round(gearRamp(lv, 0.07) * 100)}% · 松手宽限 +${gearRamp(lv, 0.45, 5, 0.09).toFixed(1)}秒`,
+    effect: (lv) => `挣扎回拽 -${Math.round(gearRamp(lv, 0.07) * 100)}% · 松手宽限 +${gearRamp(lv, 0.24, 5, 0.048).toFixed(1)}秒`,
   },
   {
     id: "line",
@@ -284,7 +284,7 @@ export function gearEffects(save) {
     mythBonus,
     midBonus: gearRamp(lure, 0.05, 5, 0.01),
     biteBonus: gearRamp(rod, 0.025, 5, 0.005),
-    slackBonus: gearRamp(hook, 0.45, 5, 0.09),
+    slackBonus: gearRamp(hook, 0.24, 5, 0.048),
     dipFactor: 1 - gearRamp(hook, 0.07, 5, 0.014),
     rateFactor: 1 + gearRamp(line, 0.045, 5, 0.009),
     struggleFactor: 1 + gearRamp(line, 0.04, 5, 0.008),

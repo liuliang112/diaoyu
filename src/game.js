@@ -1,5 +1,5 @@
 /**
- * 欢乐海钓。画面画在一张 Canvas 上，浏览器和微信小游戏共用这一份逻辑。
+ * 海钓小乐园。画面画在一张 Canvas 上，浏览器和微信小游戏共用这一份逻辑。
  * 贴图来自 public/res/textures。气泡、水面、闪光、震动用代码画，不生成序列帧。
  */
 import {
@@ -21,12 +21,13 @@ import {
   TIER_RANK,
   unlockedThrough,
 } from "./config.js";
+import { HOOK_DROP_DUR, HOOK_DWELL, DEPTH_LAYERS, backgroundSegments, bandSeaForLayer, depthMeters, depthToY, dropDuration, fishDepthRatio, fishForLayer, fishLayers, layerOfRatio, parseDepth, planDrop } from "./depth.js";
 import { playBite, playClick, playEscape, playSuccess, setBgmEnabled, startBgm } from "./audio.js";
 import { drawShareCard, shareTitle, SHARE_W, SHARE_H } from "./share.js";
 import { platform } from "./platform.js";
 import { ITEM_ODDS, activeItems, biteOdds, oddsSummary, snapOdds, speciesEffects, speciesOdds, tugEffects } from "./odds.js";
-import { ABOVE_ANCHOR, AQUARIUM_SCENES, CAST_RELEASE, HOME_JUMP_SURFACE_Y, ROD_REST_ANGLE, aboveSceneFrame, anglerForeground, approachTiming, aquariumScenes, aquariumSwimmers, biteCenter, canJump, castHandOffset, castLineSing, clamp as clampLayout, fishingForegroundAlpha as fgAlphaFn, fishingForegroundSlide as fgSlide, fishingForegroundVisible, FISHING_EDGE_FEATHER, grabAnchor, houseboatPlacement, introPose, isDirectionalSwimmer, isDragon, isGrabCreature, isJelly, isMarineSwimmer, isRaySwimmer, isSidewaysCreature, isSoftWagLegend, jellyPulse, jumpCandidates, jumpPose, lookCameraX, lookProjectX, lookVisible, lookWorldDist, lookWorldWidth, mouthAnchor, panoramaFrame, panoramaScroll, reelFishOrientation, rodBend, rodStrain, snapScene, swimArtFacing, swimFlip, swingLineOffset, swimSpec, wrapLookX } from "./presentation.js";
-import { createTug, stepTug, tugProfile } from "./tug.js";
+import { ABOVE_ANCHOR, AQUARIUM_SCENES, CAST_RELEASE, HOME_JUMP_SURFACE_Y, HOOK_EYE, HOOK_TIP, ROD_REST_ANGLE, aboveSceneFrame, anglerForeground, approachTiming, aquariumScenes, aquariumSwimmers, biteCenter, canJump, castHandOffset, castLineSing, clamp as clampLayout, fishingForegroundAlpha as fgAlphaFn, fishingForegroundSlide as fgSlide, fishingForegroundVisible, FISHING_EDGE_FEATHER, grabAnchor, houseboatPlacement, introPose, isDirectionalSwimmer, isDragon, isGrabCreature, isJelly, isMarineSwimmer, isRaySwimmer, isSidewaysCreature, isSoftWagLegend, jellyPulse, jumpCandidates, jumpPose, lookCameraX, lookProjectX, lookVisible, lookWorldDist, lookWorldWidth, mouthAnchor, panoramaFrame, panoramaScroll, reelFishOrientation, rodBend, rodStrain, snapScene, swimArtFacing, swimFlip, swingLineOffset, swimSpec, wrapLookX } from "./presentation.js";
+import { createTug, reclampDipForRate, stepTug, tugProfile } from "./tug.js";
 import {
   ECOLOGY,
   isBigVisitor,
@@ -74,6 +75,13 @@ import {
 
 const W = 390;
 const CAST_DUR = 1.5; // 抛竿动画时长，蓄力+大幅度挥出+收势
+// 鱼群视差系数：镜头下沉 1px，世界固定的鱼相对屏幕上移 2px。
+// 必须是 2.0——视差行程 = 2×maxCam≈738px，超过一屏高（693px），
+// 鱼才能完整走完"从下边缘进、一路穿屏、从上边缘出"的连续过程。
+// 旧实现用 0.55/1.0，视差行程不足一屏，浅层鱼浮半屏就到顶、永远出不了上边缘，
+// 只能靠换层时的额外退场位移把它们"猛地拽走"——那就是"消失时机不对"的根因。
+const FISH_PARALLAX = 2.0;
+const FISH_EXIT_MARGIN = 180;   // 出屏判定余量，留出一个生物体宽再回收
 const SAVE_KEY = "huanle_haidiao_v1";
 const SCALE = W / 750;
 // 水下环视的"世界带"宽度：比一屏宽，鱼群分布在整条带上，转头才看得到不同方向的鱼。
@@ -81,6 +89,24 @@ const LOOK_WORLD_W = lookWorldWidth(W);
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (p) => {
+  const t = clamp(p, 0, 1);
+  return t * t * (3 - 2 * t);
+};
+/**
+ * 两端各用 ramp 比例平滑起停、中段近似匀速的位置曲线。
+ * 旧的下沉曲线是三段直线，在 8%/92% 处斜率突变（0.5→1.1），
+ * 镜头、微粒和鱼群视差会在那一帧突然加速；这条曲线首尾速度为 0，
+ * 中段速度恒定，既能保持深海十秒匀速下沉，又不会"突然加速"。
+ */
+function smoothCruise(p, ramp = 0.08) {
+  const t = clamp(p, 0, 1);
+  const cruise = 1 / (1 - ramp);
+  const endEase = (u) => u * u * u - 0.5 * u * u * u * u;
+  if (t < ramp) return cruise * ramp * endEase(t / ramp);
+  if (t > 1 - ramp) return 1 - cruise * ramp * endEase((1 - t) / ramp);
+  return cruise * (ramp * 0.5 + (t - ramp));
+}
 // 神话/传说：图鉴和水族馆里共用同一套"高稀有度"视觉标记。
 const isHighTier = (tier) => tier === "myth" || tier === "legend";
 
@@ -154,12 +180,21 @@ export class FishingGame {
     this.dragged = false;
     this.phase = "idle";
     this.fish = [];
+    this.activeFishLayer = -1; // 当前下潜到的水生态档（0 浅 / 1 中 / 2 深），-1 表示未开始下潜
     this.legendCooldown = 12;
     this.shoalCooldown = rand(...ECOLOGY.shoalInterval);
     this.shoalId = 0; // 每群一个 id，捕食事件靠它锁定"被追的那群小鱼"
     this.predation = null; // 大鱼吃小鱼的表演状态（纯演出，不影响钓获判定）
     this.hook = null;
     this.hooked = null;
+    this.dropPlan = null; // 本次下钩的目标水层（按准备钓的鱼所属水深决定）
+    this.dropT = 0;
+    this.dropTrail = []; // 钩下沉时挂在钩后的小气泡
+    // 下沉镜头：累计的镜头下潜量。用它把背景微粒与鱼群相对屏幕上移，
+    // 玩家才能"看到屏幕一直在下坠"，而不只是右侧数字在变。
+    this.descentCam = 0;
+    this.descentMotes = [];
+    this.reelFromY = 0; // 咬钩时的深度，收线时从这里往水面拉
     this.escaping = null; // 脱钩后惊慌逃走的生物：从钩处加速游出画面，不再凭空消失
     this.frontKey = "bg_shallow";
     this.backKey = "bg_shallow";
@@ -634,7 +669,10 @@ export class FishingGame {
       return;
     }
     this.updateEscape(dt);
+    this.updateDescent(dt);
+    this.syncDepthLayer();
     if (this.phase === "casting") this.updateCast(dt);
+    else if (this.phase === "dropping") this.updateDrop(dt);
     else if (this.phase === "waiting") this.updateWait(dt);
     else if (this.phase === "bite") this.updateBite(dt);
     else if (this.phase === "tug") this.updateTug(dt);
@@ -644,8 +682,27 @@ export class FishingGame {
   updateFish(dt) {
     const top = this.waterTop();
     const bottom = this.H - 80;
+    // 分层鱼活在"一屏 + 整段下潜视差"的长水柱里，纵向上下都要超出当前屏幕：
+    // 下潜时从下方屏外进、上方屏外出；收线时反过来。旧版只放宽上界、下界仍夹到
+    // waterTop()，导致收线从上方进场的鱼被摁在浅水线，整群堆在画面顶部不继续下沉。
+    const worldFloor = this.fishWorldFloor();
+    const worldCeiling = this.fishWorldCeiling();
     for (const fish of this.fish) {
       fish.bob += dt;
+      // 换层退场：鱼以【匀加速的小漂移】持续游出屏幕，全程与钩子视差同方向叠加。
+      // 下潜时镜头往下、鱼相对往上从屏幕上侧退出；收线镜头往上、鱼相对往下退出。
+      // 关键是漂移速度从 0 连续爬升（不是某时刻突然满速），并且一定会持续到出屏——
+      // 这样既不会"某个时刻突然加速”，也不会停在屏内等超时淡出（那同样是突然消失）。
+      // 旧实现用 1.4s 推 1.05 屏高的 smoothstep，速度从 -110 跳到 -400px/s（3.5 倍）。
+      // 分层常驻鱼随视差连续穿屏：下潜相对上浮出上边缘、收线相对下沉出下边缘。
+      // 不再有"换层那一刻加速拽走"的 exitOffset——那正是"消失时机不对"的根因。
+      if (fish.layerCompensated && !fish.approaching) {
+        const screenY = fish.y - (this.descentCam || 0) * FISH_PARALLAX;
+        if (screenY < -FISH_EXIT_MARGIN || screenY > this.H + FISH_EXIT_MARGIN) {
+          fish.gone = true;
+          continue;
+        }
+      }
       if (fish.approaching) continue;
       // 被捕食者叼住的小鱼：位置由 updatePredation 接管，不再自己巡游。
       if (fish.swallowT !== undefined) continue;
@@ -663,7 +720,9 @@ export class FishingGame {
           fish.shoalLeadWorld = (fish.shoalLeadWorld + fish.dir * cruise * dt + LOOK_WORLD_W) % LOOK_WORLD_W;
           fish.x = fish.shoalLeadWorld + fish.shoalOffset.dx * fish.dir;
         }
-        fish.y = clamp(fish.shoalY + Math.sin(this.time * 4 + fish.phase) * 3, top, bottom);
+        fish.y = clamp(fish.shoalY + Math.sin(this.time * 4 + fish.phase) * 3,
+          fish.layerCompensated ? worldFloor : top,
+          fish.layerCompensated ? worldCeiling : bottom);
         // 余量要盖住整群编队的拖尾（大体型群游物种展开后队尾离头鱼可达 170px），
         // 否则小鱼刚在屏幕外生成就被判出屏，玩家根本看不到"一群鱼游过来"。
         const out = this.view === "under" ? !this.lookIsVisible(fish.worldX, 340) : fish.x < -340 || fish.x > W + 340;
@@ -681,7 +740,9 @@ export class FishingGame {
         } else {
           fish.x += dx;
         }
-        fish.y = clamp(fish.y + fish.panic.y * fish.speed * boost * dt, top, bottom);
+        fish.y = clamp(fish.y + fish.panic.y * fish.speed * boost * dt,
+          fish.layerCompensated ? worldFloor : top,
+          fish.layerCompensated ? worldCeiling : bottom);
         fish.dir = fish.panic.x >= 0 ? 1 : -1;
         const out = this.view === "under" ? !this.lookIsVisible(fish.worldX, 340) : fish.x < -340 || fish.x > W + 340;
         if (fish.panic.age > 2.2 || out) fish.gone = true;
@@ -731,7 +792,21 @@ export class FishingGame {
       if (this.view === "under") {
         // 水下：鱼在世界带上巡游，屏幕坐标只是投影。相机不动时和原来一样；
         // 玩家转头时 lookCamX 变化，同一批鱼会整体滑过视野，另一方向的鱼游进来。
-        const step = jellyStep ?? fish.dir * speed * dt;
+        let step = jellyStep ?? fish.dir * speed * dt;
+        // 换层/补鱼时漂出视野的分层鱼有个目标槽位，按巡游速度平滑游回来，
+        // 不瞬移（换层整群横跳就是"画面重置"的观感）。到达后清除目标恢复自由巡游。
+        if (fish.slotTargetX != null) {
+          let delta = (fish.slotTargetX - fish.worldX + LOOK_WORLD_W) % LOOK_WORLD_W;
+          if (delta > LOOK_WORLD_W / 2) delta -= LOOK_WORLD_W;
+          const glide = Math.sign(delta) * Math.min(Math.abs(delta), speed * 1.4 * dt);
+          if (Math.abs(delta) < 2) {
+            fish.slotTargetX = null;
+          } else {
+            step = glide;
+            // 朝向与槽位一致时把鱼头转过来，避免倒着游回视野。
+            if (Math.abs(glide) > 0.01) fish.dir = Math.sign(delta);
+          }
+        }
         fish.worldX = (fish.worldX + step + LOOK_WORLD_W) % LOOK_WORLD_W;
         fish.x = this.lookScreenX(fish.worldX);
         if (fish.visitor && fish.role === "visitor") {
@@ -756,9 +831,20 @@ export class FishingGame {
         // 水母会在自己的水层里慢慢上下兜圈，不会被相位硬拽成机械正弦。
         if (fish.jellyHomeY === undefined) fish.jellyHomeY = fish.baseY;
         const nextY = fish.y + (fish.jellyVY ?? 0) * dt;
-        fish.y = clamp(nextY + (fish.jellyHomeY - nextY) * Math.min(1, dt * 0.32), top, bottom);
+        // 分层鱼的 baseY 含固定视差行程，允许待在一屏之外等待镜头下沉；
+        // 普通鱼仍夹在常规水层，不会游出水面。
+        const floor = fish.layerCompensated ? worldFloor : top;
+        const ceiling = fish.layerCompensated ? worldCeiling : bottom;
+        fish.y = clamp(nextY + (fish.jellyHomeY - nextY) * Math.min(1, dt * 0.32), floor, ceiling);
       } else {
-        fish.y = clamp(fish.baseY + Math.sin(fish.bob * freq + fish.phase) * amp, top, bottom);
+        // 分层鱼 baseY 含视差行程（还可能从屏幕外进场），上下都放宽到整条世界水柱；
+        // 普通鱼仍夹在常规水层，不会游出水面。
+        const floor = fish.layerCompensated ? worldFloor : top;
+        const ceiling = fish.layerCompensated ? worldCeiling : bottom;
+        // 分层鱼再叠一层慢速上下巡游，让同层鱼错落游动，不像静止的队列。
+        const drift = fish.spreadLayer !== null && fish.spreadLayer !== undefined
+          ? Math.sin(fish.bob * 0.42 + fish.phase * 1.7) * 16 : 0;
+        fish.y = clamp(fish.baseY + Math.sin(fish.bob * freq + fish.phase) * amp + drift, floor, ceiling);
       }
     }
     // 离场的稀客移出鱼群，并补一条常驻小鱼维持密度；小鱼群/捕食表演离场不补位，
@@ -766,8 +852,49 @@ export class FishingGame {
     if (this.fish.some((fish) => fish.gone && !fish.approaching)) {
       const leaving = this.fish.filter((fish) => fish.gone && !fish.approaching);
       this.fish = this.fish.filter((fish) => !(fish.gone && !fish.approaching));
-      const refill = leaving.filter((fish) => fish.role === "community" || fish.role === "visitor").length;
-      for (let i = 0; i < refill; i += 1) this.addSchool(1);
+      // 分层【常驻】鱼出屏：从运动来向的屏幕外补一条同层鱼，维持连续穿屏的鱼流。
+      // 关键：必须同时限定 role === "community"。水下饵鱼群（role=shoal）为了随视差
+      // 穿屏也带 layerCompensated，但它是一次性生态事件，游过即离场。旧版只看
+      // layerCompensated，把整群 12 条饵鱼当常驻鱼一换一补成 12 条永不离场的 community，
+      // 于是画面里的鱼越钓越多、钓一会儿就堆满（用户反复反馈"一瞬间出现很多鱼"的根因）。
+      const layered = leaving.filter((fish) => fish.layerCompensated
+        && fish.role === "community").length;
+      // 只有限时访客离场才走 addSchool 维持密度；小鱼群/捕食表演离场不补位，
+      // 否则每次饵鱼群退场都会净增常驻鱼，越钓越挤。
+      const visitors = leaving.filter((fish) => fish.role === "visitor"
+        && !fish.layerCompensated).length;
+      const others = visitors;
+      const layer = this.activeFishLayer >= 0
+        ? this.activeFishLayer : layerOfRatio(this.underwaterDepthRatio());
+      const used = this.communityUsed(this.fish.filter((fish) => !fish.approaching));
+      // 镜头停住（waiting/bite，cam 不再变化）时鱼不会随视差移动，若还从屏外补鱼
+      // 就会永远卡在边缘外、水里变空。此时改为直接铺进可见区维持画面。
+      const settled = ["waiting", "bite"].includes(this.phase);
+      const fresh = [];
+      for (let i = 0; i < layered; i += 1) {
+        const def = this.communityFishForLayer(layer, used);
+        used.set(def.id, (used.get(def.id) || 0) + 1);
+        const fish = this.makeFish(false, {
+          def, layer, layerFade: 1,
+          ...(settled ? { fillView: true } : { enterEdge: true }),
+          extra: { visitor: false, role: "community" },
+        });
+        this.fish.push(fish);
+        fresh.push(fish);
+      }
+      // 新补的分层鱼必须横向错开：makeFish(true/atEdge) 会把 worldX 钉在屏幕
+      // 边缘的固定两点，连续补鱼就竖着叠成一列（用户截图四只鮟鱇叠在右侧）。
+      // 用视野内均匀槽位重排新鱼，只动 worldX，不碰纵向（纵向靠 rand 已错落）。
+      if (fresh.length) {
+        const camX = this.lookCamX();
+        fresh.forEach((fish, i) => {
+          const slot = (i + 0.5) / fresh.length;
+          const worldX = (camX + (slot - 0.5) * W * 0.66 + LOOK_WORLD_W) % LOOK_WORLD_W;
+          fish.worldX = worldX;
+          fish.x = this.lookScreenX(worldX);
+        });
+      }
+      for (let i = 0; i < others; i += 1) this.addSchool(1);
     }
   }
 
@@ -788,7 +915,11 @@ export class FishingGame {
       this.legendCooldown = 3;
       return;
     }
-    const pool = this.legendPool();
+    // 浅水段只放浅海大生物，深渊/神话留到对应水层；否则深水稀客钉在浅水层很假。
+    const pool = this.view === "under"
+      ? fishForSea(bandSeaForLayer(this.levelDef.sea, layerOfRatio(this.underwaterDepthRatio())))
+        .filter(isBigVisitor)
+      : this.legendPool();
     if (!pool.length) {
       this.legendCooldown = 8;
       return;
@@ -799,7 +930,21 @@ export class FishingGame {
       this.legendCooldown = 8;
       return;
     }
-    const visitor = this.makeFish(true, { def, visitor: true, role: "visitor" });
+    // 水下大稀客也必须活在同一条世界水柱里。旧路径用 makeFish 的默认屏幕坐标，
+    // 它们不参与视差：下潜时钩往下走、龙/章鱼却钉在浅水屏幕位置，收线时背景
+    // 退回浅水它们还在原地，看起来就是"鱼全跑到浅水区"。改成按当前水层选种、
+    // 从运动来向的屏外进场，随镜头视差反向穿屏。
+    let opts = { def, visitor: true, role: "visitor" };
+    if (this.view === "under") {
+      const layer = layerOfRatio(this.underwaterDepthRatio());
+      opts = {
+        ...opts,
+        layer,
+        layerFade: 1,
+        ...(["waiting", "bite"].includes(this.phase) ? { fillView: true } : { enterEdge: true }),
+      };
+    }
+    const visitor = this.makeFish(true, opts);
     visitor.speed = def.speed * rand(0.86, 1.14) * (W / 750);
     this.fish.push(visitor);
     const [lo, hi] = ECOLOGY.visitorCooldown[tier] || ECOLOGY.visitorCooldown.rare;
@@ -826,7 +971,12 @@ export class FishingGame {
     const dir = facing || (Math.random() < 0.5 ? 1 : -1);
     const top = this.waterTop() + 46;
     const bottom = Math.max(top + 40, this.H - 190);
-    const centerY = rand(top, bottom);
+    // 水下鱼群也用"当前相机可见屏对应的世界 y"，绘制时统一减 fishScroll。
+    // 旧版 centerY 是屏幕坐标、又不参与视差，镜头下潜/上浮时整群饵鱼钉在原地，
+    // 和周围分层鱼反向穿屏的观感完全冲突。
+    const scrollY = this.view === "under" ? (this.descentCam || 0) * FISH_PARALLAX : 0;
+    const centerY = scrollY + rand(top, bottom);
+    const underLayer = this.view === "under" ? layerOfRatio(this.underwaterDepthRatio()) : null;
     const camX = this.lookCamX();
     // 头鱼贴着视野边缘入场（旧版在屏外 90px，编队尾部更远，还没游进来就被捕食清场了）。
     const leadWorld = camX + (dir > 0 ? -(W / 2 + 24) : W / 2 + 24);
@@ -858,6 +1008,8 @@ export class FishingGame {
           x: this.view === "under" ? this.lookScreenX(worldX) : (dir > 0 ? off.dx - 24 : W - off.dx + 24),
           baseY: y,
           y,
+          layerCompensated: this.view === "under",
+          spreadLayer: underLayer,
         },
       });
       group.push(fish);
@@ -872,7 +1024,9 @@ export class FishingGame {
   /** 捕食表演：大稀客从鱼群后方加速冲入，小鱼四散、一条被吞；纯演出，不改钓获判定。 */
   startPredation(shoalId, group) {
     if (this.predation) return;
-    const pool = fishForSea(this.levelDef.sea);
+    const pool = this.view === "under"
+      ? fishForSea(bandSeaForLayer(this.levelDef.sea, layerOfRatio(this.underwaterDepthRatio())))
+      : fishForSea(this.levelDef.sea);
     let def = pickPredatorDef(pool);
     // 浅海/珊瑚礁没有本地捕食者时，让大白鲨短暂游进近岸觅食——
     // 真实海洋里鲨鱼确实会进入浅水追猎小鱼，比让神话精灵吞小鱼可信得多。
@@ -905,7 +1059,9 @@ export class FishingGame {
       swallowAt: 0,
       worldX: startWorld,
       x: this.view === "under" ? this.lookScreenX(startWorld) : (dir > 0 ? -120 : W + 120),
-      y: clamp(target.y + rand(-30, 30), this.waterTop() + 30, this.H - 130),
+      y: clamp(target.y + rand(-30, 30),
+        this.view === "under" ? this.fishWorldFloor() : this.waterTop() + 30,
+        this.view === "under" ? this.fishWorldCeiling() : this.H - 130),
       phase: rand(0, Math.PI * 2),
       speed: def.speed * rand(0.9, 1.1) * (W / 750),
     };
@@ -936,7 +1092,9 @@ export class FishingGame {
       const entry = (aimX - p.dir * 150 + LOOK_WORLD_W) % LOOK_WORLD_W;
       p.worldX = entry;
       p.x = this.view === "under" ? this.lookScreenX(entry) : (p.dir > 0 ? entry - 150 : entry + 150);
-      p.y = clamp((lead.shoalY ?? lead.y) + rand(-26, 26), this.waterTop() + 30, this.H - 130);
+      p.y = clamp((lead.shoalY ?? lead.y) + rand(-26, 26),
+        this.view === "under" ? this.fishWorldFloor() : this.waterTop() + 30,
+        this.view === "under" ? this.fishWorldCeiling() : this.H - 130);
       // 被捕食的鱼群减速聚团、延长在场时间，保证整段表演都在视野内看得到。
       for (const fish of this.fish) {
         if (fish.shoalId === p.shoalId) {
@@ -1014,18 +1172,189 @@ export class FishingGame {
           });
         }
       }
-      this.beginWait();
+      this.beginDrop();
     }
+  }
+
+  /**
+   * 钩落水后立刻切到水下：水面上只留一瞬水花，随后镜头跟着钩沉入水里。
+   * 目标水层由这次准备钓的鱼决定，钩一路沉到本海域最底层。
+   */
+  beginDrop() {
+    const surface = this.surfaceY(true);
+    // 水面落点的水花/涟漪先留在上面一帧，切镜后在水下顶部重新爆一次入水花。
+    this.ripple = { x: this.hook.x, y: surface, age: 0 };
+    this.castSplash = { x: this.hook.x, y: surface, age: 0, drops: [] };
+    for (let i = 0; i < 10; i += 1) {
+      this.castSplash.drops.push({
+        x: this.hook.x + rand(-9, 9),
+        y: surface,
+        vx: rand(-70, 70),
+        vy: rand(-150, -55),
+        r: rand(1.6, 3.6),
+      });
+    }
+    // 录像式切镜：不写存档，玩家下次进关仍从自己习惯的水面视角开始。
+    this.setView("under", true, true);
+    // 水下是"镜头跟着钩"的正视构图：鱼线必须从画面正中垂下。
+    // 抛竿落点（水面点击处）只属于水面那一下，切到水下后把钩归到中线，
+    // 否则线会贴着右侧视角按钮，既不好看也挡住咬钩演出。
+    this.hook.x = W / 2;
+    const entryY = this.waterTop() - 18;
+    this.hook.y = entryY;
+    // 每一竿都从明亮的水面重新开始：清掉上一竿残留的镜头位移与微粒，
+    // 否则连续抛竿时背景会直接停在深处，看不到"从有光到变黑"的下潜过程。
+    this.descentCam = 0;
+    this.descentMotes = [];
+    // 每竿从浅层生态重新往下换：activeFishLayer=-1 保证首次 sync 会换上第 0 层鱼。
+    this.activeFishLayer = -1;
+    this.ripple = { x: this.hook.x, y: entryY + 12, age: 0 };
+    this.castSplash = { x: this.hook.x, y: entryY + 12, age: 0, drops: [] };
+    for (let i = 0; i < 8; i += 1) {
+      this.castSplash.drops.push({
+        x: this.hook.x + rand(-14, 14),
+        y: entryY + 12,
+        vx: rand(-60, 60),
+        vy: rand(-120, -40),
+        r: rand(1.4, 3.2),
+      });
+    }
+    const sea = this.levelDef.sea;
+    const effects = speciesEffects(this.save, activeItems(this));
+    let catchDef = pickFish(this.levelDef.id, effects);
+    // 钩停在最底层，咬钩目标也应该是这片水层的鱼；继续用 pickFish 抽，
+    // 保证稀有/装备加成仍走同一个概率真源，只是不在半水抓浅层鱼。
+    for (let i = 0; i < 12 && catchDef && !fishLayers(catchDef, sea).includes(DEPTH_LAYERS - 1); i += 1) {
+      catchDef = pickFish(this.levelDef.id, effects);
+    }
+    this.dropPlan = planDrop(sea, catchDef);
+    const top = this.waterTop() + 36;
+    // 目标点固定在本海域最底层 H-232：给底部按钮留出空间，
+    // 钩子一路沉到底才停，沿途浅/中/深三层生态依次换场。
+    const bottom = this.H - 232;
+    this.dropPlan.targetY = depthToY(this.dropPlan.ratio, top, bottom);
+    this.dropT = 0;
+    // 下沉时长按海域深度分级：浅海不到两秒，午夜深渊约十秒走完整条水柱，
+    // 速度明显快于旧版，但仍有时间看清光线变暗和三层鱼群更替。
+    this.dropDur = dropDuration(sea, this.dropPlan.ratio);
+    this.dropTrail = [];
+    this.phase = "dropping";
+    this.flash = Math.max(this.flash, 0.12);
+  }
+
+  /**
+   * 下沉镜头：只在钩子真正往下掉的那 1.9 秒推进，结束停在当前深度。
+   * descentCam 是"镜头往下游了多少"，绘制时把微粒/光柱按这个量上移，
+   * 鱼群再叠加一点视差，画面看起来就是镜头跟着钩一起往下沉。
+   */
+  updateDescent(dt) {
+    const falling = this.phase === "dropping" && this.hook;
+    if (falling) {
+      const top = this.waterTop() - 18;
+      // 用实际下沉距离推进（而不是固定速度），浅水/深水都能看到同样的位移。
+      const want = Math.max(0, this.hook.y - top);
+      this.descentCam = Math.max(this.descentCam, want);
+      if (this.descentMotes.length < 48 && Math.random() < dt * 48) {
+        this.descentMotes.push({
+          x: rand(0, W),
+          y: rand(this.H * 0.15, this.H + 60),
+          len: rand(8, 26),
+          r: rand(0.7, 1.8),
+          speed: rand(0.75, 1.35),
+          phase: rand(0, Math.PI * 2),
+        });
+      }
+    }
+    const rising = this.phase === "tug" || this.phase === "landing";
+    for (const mote of this.descentMotes) {
+      // 镜头下沉 → 微粒相对屏幕往上掠过；收线上浮 → 微粒往下掠过。
+      const drift = falling ? -320 * mote.speed : rising ? 220 * mote.speed : -26;
+      mote.y += drift * dt;
+      mote.x += Math.sin(this.time * 1.6 + mote.phase) * 5 * dt;
+    }
+    this.descentMotes = this.descentMotes.filter((mote) => mote.y > -50 && mote.y < this.H + 90);
+    // 镜头位移在下沉/等待/咬钩期间保持，回到水面或空竿收尾后平滑归零。
+    // 不能阶段一变就清零——那会让背景和鱼群瞬间往下跳回原位。
+    const hold = ["dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+    if (!hold && this.descentCam > 0) {
+      const was = this.descentCam;
+      this.descentCam = Math.max(0, this.descentCam - dt * 160);
+      // 镜头归零到位：分层鱼的世界坐标是撒鱼那一刻按 cam 算的，cam 一路退回 0
+      // 会把它们整体甩到屏幕下方之外（屏幕位置 = y - cam*2），出现"重抛前水里空空"。
+      // 归零这一帧把这些鱼按当前可见屏重铺（fillView），等下一竿入水都有鱼看。
+      if (this.descentCam === 0 && was > 0 && this.view === "under") this.respawnSettledSchool();
+    }
+  }
+
+  /**
+   * 镜头归零后重铺水下常驻鱼：清空旧的分层鱼（它们的世界坐标绑在旧 cam 上已失效），
+   * 用 fillView 在当前可见屏重新撒一层，避免 idle/重抛空窗期水里没鱼。
+   */
+  respawnSettledSchool() {
+    const layer = Math.max(0, Math.min(DEPTH_LAYERS - 1, this.activeFishLayer));
+    // 保留咬钩/访客/鱼群/捕食表演相关的鱼，只清分层常驻鱼。
+    this.fish = this.fish.filter((fish) => fish.approaching || fish.biteOnly
+      || fish.role === "visitor" || fish.role === "shoal"
+      || fish.swallowT !== undefined || fish.predationRole);
+    const target = this.communityTarget();
+    const used = this.communityUsed(this.fish);
+    for (let i = this.fish.filter((f) => f.role === "community").length; i < target; i += 1) {
+      const def = this.communityFishForLayer(layer, used);
+      used.set(def.id, (used.get(def.id) || 0) + 1);
+      this.fish.push(this.makeFish(true, {
+        def, layer, layerFade: 1, fillView: true,
+        extra: { visitor: false, role: "community" },
+      }));
+    }
+  }
+
+  /** 快速下沉：钩和线一起往下掉，沿途不断冒小气泡，直到目标水层。 */
+  updateDrop(dt) {
+    this.dropT += dt;
+    const dur = this.dropDur || HOOK_DROP_DUR;
+    const p = clamp(this.dropT / dur, 0, 1);
+    // 全程近似匀速（只在入水/到位两端各留一小段缓和），不再用 easeOut：
+    // 深海要沉十来秒，若沿用 easeOut 前半段就走完 87%，后面画面会卡住不动。
+    // 旧的分段直线在 8%/92% 处斜率从 0.5 跳到 1.1，鱼群视差和微粒会突然加速；
+    // smoothCruise 首尾也缓动但斜率连续，中段速度恒定，镜头下沉不再一顿一顿。
+    const eased = smoothCruise(p);
+    const entryY = this.waterTop() - 18;
+    this.hook.y = lerp(entryY, this.dropPlan.targetY, eased);
+    this.hook.angle = Math.sin(this.time * 9) * 0.06;
+    if (p < 1 && Math.random() < dt * 18) {
+      this.dropTrail.push({
+        x: this.hook.x + rand(-7, 7),
+        y: this.hook.y + rand(2, 12),
+        r: rand(1.2, 2.8),
+        age: 0,
+        life: rand(0.5, 1.1),
+        vy: rand(20, 46),
+        phase: rand(0, Math.PI * 2),
+      });
+    }
+    for (const b of this.dropTrail) {
+      b.age += dt;
+      b.y -= b.vy * dt;
+      b.x += Math.sin(b.age * 3 + b.phase) * 7 * dt;
+    }
+    this.dropTrail = this.dropTrail.filter((b) => b.age < b.life);
+    if (p >= 1) this.beginWait();
   }
 
   /** 重抛/手动抛钩：先播完整的蓄力挥竿，动画尾段再把钩甩出去。 */
   recast(target = null) {
+    // 上一竿是在水下空钩收尾的：直接在水下重抛会先把钩甩到水下 H*0.68，
+    // 紧接着 beginDrop 又把它拽回水面重新下沉，看起来像「多抛了一次」。
+    // 统一先回水面，只走一次挥竿→入水→下潜。
+    if (this.view === "under") this.setView("above", true, true);
     this.phase = "intro";
     this.introT = 0;
     this.castAnim = CAST_DUR;
     this.pendingCast = target;
     this.hook = null;
     this.hooked = null;
+    this.dropPlan = null;
+    this.dropTrail = [];
     this.tug = null;
     this.holding = false;
     playClick();
@@ -1048,33 +1377,71 @@ export class FishingGame {
     }
   }
 
+  /**
+   * 钩在目标层停稳后补常驻鱼到停留密度。
+   * 新鱼从画面外游进来，不重置已入场鱼的位置，避免一停钩就满屏瞬移。
+   */
+  fillSettledFish() {
+    if (this.view !== "under" || !this.hook) return;
+    const layer = Math.max(0, this.activeFishLayer);
+    const target = this.communityTarget();
+    const community = this.fish.filter((fish) => !fish.retiring && fish.role !== "shoal"
+      && fish.role !== "visitor" && !fish.biteOnly);
+    const used = this.communityUsed(community);
+    for (let i = community.length; i < target; i += 1) {
+      const def = this.communityFishForLayer(layer, used);
+      used.set(def.id, (used.get(def.id) || 0) + 1);
+      // 分层鱼靠视差连续穿屏、出场即回收，已无"换层淡入淡出"机制；
+      // layerFade 必须给 1 —— 给 0 且没有任何淡入逻辑，鱼会以 globalAlpha=0
+      // 完全透明地待在目标区，玩家看到的就是"钩到底水层空空没鱼"。
+      this.fish.push(this.makeFish(true, {
+        def, layer, layerFade: 1, extra: { visitor: false, role: "community" },
+      }));
+    }
+    // 补进来的鱼横向铺进当前视野：不调用的话它们按世界带撒，2.6 倍带宽下
+    // 大半落在屏外，钩停稳的目标区看着就是空的。
+    this.spreadLayerFishX(layer);
+  }
+
   beginWait() {
     this.phase = "waiting";
     this.waitT = 0;
-    this.waitLimit = 4.2;
+    // 钩停到目标层后把这一层补到停留密度：沿途每层只有 4 条，
+    // 不补的话玩家盯得最久的目标区域反而最空。
+    this.fillSettledFish();
+    // 钩在这层停留约 8 秒；没鱼咬也停满，避免刚落钩就立刻重抛。
+    this.waitLimit = HOOK_DWELL + 0.2;
     for (const fish of this.fish) fish.approaching = false;
     this.approachFish = null;
     const odds = biteOdds(this.save, this.levelDef.id, activeItems(this));
     this.willBite = Math.random() < odds.chance;
-    this.biteAt = this.willBite ? rand(1.2, 2.6) * odds.waitScale : Infinity;
+    this.biteAt = this.willBite ? rand(1.8, 5.6) * odds.waitScale : Infinity;
     if (this.willBite) {
-      // 咬钩品种由 pickFish 独立判定——这是商店概率页与装备加成的唯一真源，
-      // 不能因为"稀客不常驻"就让稀有以上再也钓不到。小鱼群/捕食者只是生态演出，不进候选。
-      const catchDef = pickFish(this.levelDef.id, speciesEffects(this.save, activeItems(this)));
+      // 鱼种在下沉前就抽好，钩子才会停在它真实栖息的水层；
+      // 抽鱼仍走 pickFish 这个唯一真源，商店概率与装备加成完全不变。
+      const catchDef = this.dropPlan?.fish
+        || pickFish(this.levelDef.id, speciesEffects(this.save, activeItems(this)));
       const pool = this.view === "under"
         ? this.fish.filter((item) => this.lookIsVisible(item.worldX ?? item.x))
         : this.fish;
       const candidates = (pool.length ? pool : this.fish).filter(
         (item) => item.role !== "shoal" && item.swallowT === undefined && item.def && !item.approaching,
       );
-      // 优先复用场上同品种鱼，让"看着它游向钩"连贯；没有就从边缘游来一条。
-      const same = candidates.filter((item) => item.def.id === catchDef.id);
-      let fish = same.length ? same[Math.floor(Math.random() * same.length)] : null;
+      // 优先复用场上同品种鱼（可见的优先，其次全场），让"看着它游向钩"连贯，
+      // 也避免每抛一竿就往鱼群里塞一条新鱼、越钓越挤。
+      const allSame = this.fish.filter((item) => item.def?.id === catchDef.id
+        && item.role !== "shoal" && item.swallowT === undefined && !item.approaching);
+      const visibleSame = candidates.filter((item) => item.def.id === catchDef.id);
+      const reuse = visibleSame.length ? visibleSame : allSame;
+      let fish = reuse.length ? reuse[Math.floor(Math.random() * reuse.length)] : null;
       if (!fish) {
+        // 场上没有这条鱼才从边缘游来。它是一次性咬钩鱼：咬完/脱钩后离场，
+        // 不留在常驻池里反复出现（旧版不清理，钓十几竿同种鱼就翻倍）。
         fish = this.makeFish(true, {
           def: catchDef,
-          visitor: isBigVisitor(catchDef),
-          role: isBigVisitor(catchDef) ? "visitor" : "community",
+          visitor: true,
+          role: "visitor",
+          extra: { biteOnly: true },
         });
         this.fish.push(fish);
       }
@@ -1093,7 +1460,8 @@ export class FishingGame {
       const timing = approachTiming(this.biteAt, dist);
       this.approachDur = timing.approachDur;
       this.biteAt = timing.biteAt;
-      this.waitLimit = timing.waitLimit;
+      // approachTiming 只保证鱼游到位；停留上限仍由深度区的 8 秒决定。
+      this.waitLimit = Math.max(HOOK_DWELL + 0.2, timing.waitLimit);
     }
   }
 
@@ -1198,10 +1566,22 @@ export class FishingGame {
     // 接着接近时的游向咬钩，避免咬钩瞬间贴图水平翻转（瞬身感的主要来源之一）。
     this.hookedHeadRight = this.approachHeadRight ?? true;
     // 原位置立刻换成一条从画面外游进来的新鱼：鱼群数量恒定，也更自然。
-    if (this.approachFish) this.replaceCaughtFish(this.approachFish);
+    if (this.approachFish) {
+      if (this.approachFish.biteOnly) {
+        // 临时咬钩鱼：从鱼群移除，不补位，避免连续抛竿把同种鱼越堆越多。
+        const index = this.fish.indexOf(this.approachFish);
+        if (index >= 0) this.fish.splice(index, 1);
+      } else {
+        this.replaceCaughtFish(this.approachFish);
+      }
+    }
     this.approachFish = null;
+    this.reelFromY = this.hook?.y ?? this.dropPlan?.targetY ?? this.H * 0.5;
     this.phase = "bite";
     this.biteT = this.biteMax;
+    // 咬钩后诱鱼粉立刻收尾：不能让绿光+闪粉继续盖在咬钩生物脸上，
+    // 那层光晕画在鱼之上，会把龙虾/水母这类生物的身体糊成一团。
+    if (this.attractT > 0) this.attractT = Math.min(this.attractT, 0.32);
     this.flash = 0.22;
     this.ripple = { x: this.hook.x, y: this.hook.y, age: 0 };
     this.setReaction("surprise", "有鱼咬钩！", 1.5);
@@ -1225,6 +1605,32 @@ export class FishingGame {
     // 收线加成统一由 odds.js 计算：装备 + 当前生效道具，只影响上鱼/脱钩与手感。
     const fx = tugEffects(this.save, activeItems(this));
     this.tug = createTug(tugProfile(this.hooked, this.levelDef.id, fx));
+    // 钩上生物的上浮必须跟着进度条走：旧版按 reelT/reelDur 独立匀速上升，
+    // 松手或挣扎时进度不动/倒退，鱼却照样升到水面，于是出现"鱼贴水面、进度才 34%"。
+    // reelLift 是视觉跟随值：目标取 progress，按限速+平滑逼近，既同步又不会瞬移。
+    this.reelLift = 0;
+    const rate = this.tug.profile.rate || 20;
+    // 收线时长必须与【海域深度】挂钩：旧版只看鱼的 rate，六个海域一律 4.48s，
+    // 于是午夜深渊下潜 9.5s、上升 4.05s（快 2.3 倍），幽暗海沟下潜 14s、
+    // 上升 5.05s（快 2.8 倍）——玩家看到的就是"上升一下子窜回浅水"。
+    // 深海收线按本海域下潜时长的 0.85 倍给足行程；浅海由 baseReel 兜底，不变。
+    const baseReel = clamp(100 / rate * 1.1, 3.2, 8);
+    const seaReel = clamp((this.dropDur || 0) * 0.85, 3.2, 12);
+    this.reelDur = Math.max(baseReel, seaReel);
+    // 博弈进度同步放缓：原本 progress 拉满时间≈reelDur，若只拉长钩子时间，
+    // 博弈会在钩子升到半路时先结算，切到出水段仍是一秒冲完剩余距离。
+    // 只调实例 profile.rate（不动 tugProfile），模拟验证小鱼成功率 76.1%→74.0%，
+    // 手感基本不变，只是把收线过程拉长到与下潜相称。
+    // 但 syncedRate 不能无限压低：挣扎每周期会扣 dip，rate 太低时净增长被吃成
+    // 负数（幽暗海沟曾要几十秒才到出水区）。保留"深海放缓"但设下限：
+    // 不低于原 rate 的 60%，既拉长收线行程，又保证进度能稳定推进到出水区。
+    const syncedRate = Math.max(this.tug.profile.rate * 0.6, 100 / (this.reelDur / 1.1));
+    if (syncedRate < this.tug.profile.rate) {
+      this.tug.profile.rate = syncedRate;
+      // rate 被压低后，挣扎扣的 dip 必须同步收紧，否则净增长又被吃成接近 0
+      // （深海传说/神话会卡几十秒才到出水区）。
+      reclampDipForRate(this.tug.profile);
+    }
     this.tugHint = "";
     this.holding = false;
     this.setReaction("focus", "稳住，收线！", 6);
@@ -1249,7 +1655,29 @@ export class FishingGame {
     if (justStruggled) this.setReaction("focus", "它使劲了，稳住！", 1.6);
     else if (!wasInZone && this.tug.inZone) this.setReaction("focus", "出水区，稳住！", 1.6);
     else if (wasHolding && !this.holding) this.setReaction("focus", "快按住，别松手！", 1.4);
-    if (this.hook) this.hook.angle = Math.sin(this.time * 26) * 0.16;
+    if (this.hook) {
+      this.hook.angle = Math.sin(this.time * 26) * 0.16;
+      // 生物上升跟随【进度条】，不再走独立的 reelT 时间：
+      // 进度 34% 时鱼就停在水柱约 34% 的位置，不会先贴到水面干等。
+      // 但不能把 progress 直接喂给位置：挣扎一开始会瞬间扣 4~9%，鱼会往下跳。
+      // 这里让 reelLift 平滑逼近 progress，并限制每帧最大位移：
+      //   - 按住收线：视觉与进度同步上浮；
+      //   - 松手/挣扎变慢：鱼也跟着慢下来，不再自己冲到浅水；
+      //   - 进度回退：鱼缓慢下沉一点，不做瞬移。
+      const target = clamp(this.tug.progress / 100, 0, 1);
+      const prevLift = this.reelLift || 0;
+      const reelDur = this.reelDur || clamp(100 / (this.tug.profile?.rate || 20) * 1.1, 3.2, 8);
+      const maxStep = dt / Math.max(2.2, reelDur * 0.7);
+      const easedStep = (target - prevLift) * Math.min(1, dt * 10);
+      const lift = clamp(prevLift + clamp(easedStep, -maxStep, maxStep), 0, 1);
+      this.reelLift = lift;
+      const eased = smoothCruise(lift);
+      this.hook.y = lerp(this.reelFromY, this.waterTop() - 16, eased);
+      // 镜头沿原下潜路线倒着回去：descentCam 由钩的真实深度反推，
+      // 背景/光柱/光线都会一路退回浅水，
+      // 而不是只在当前屏幕里把鱼线空拉上来。
+      this.descentCam = Math.max(0, this.hook.y - (this.waterTop() - 18));
+    }
     // 断竿/断线只在鱼突然发力的那一刻判定：大体型压竿、高稀有度拉线。
     // 玩家已经按住一段时间才可能触发，不会刚咬钩就莫名其妙断装备。
     if (justStruggled && !this.tug.result && this.tug.everHeld && this.tug.progress > 8) {
@@ -1321,17 +1749,24 @@ export class FishingGame {
     this.popupDelay = 0.95;
   }
 
-  /** 上鱼点达成：鱼带着水花跃出水面，播完动画再弹结算。 */
+  /** 上鱼点达成：先把鱼从当前深度拉到水面，再切回水面把鱼吊起来。 */
   beginLanding() {
-    // 出水点定在鱼钩附近（玩家视线的焦点），镜头不必拉到画面顶部的真实水面。
     const hookX = this.hook ? this.hook.x : W / 2;
-    const hookY = this.hook ? this.hook.y : this.H * 0.6;
+    const hookY = this.hook ? this.hook.y : this.waterTop() + 40;
+    // 出水段时长按【剩余距离】给：旧版固定 1.0s，一旦博弈在收线中途提前达成，
+    // 剩下的半条水柱就被 1 秒冲完，看起来像"一下窜回浅水"。
+    // 现在钩已到水面仍是 1s（原节奏不变），半路成功则按比例延长，最多 2.4s。
+    const waterLine = this.waterTop() - 16;
+    const remain = Math.max(0, hookY - waterLine);
+    const fullLift = Math.max(1, (this.dropPlan?.targetY ?? this.H - 232) - waterLine);
     this.landing = {
       t: 0,
-      dur: 1.15,
+      dur: 1.75,
+      riseDur: clamp(1 + (remain / fullLift) * 1.4, 1, 2.4),
       x: hookX,
       fromY: hookY,
-      surfaceY: hookY - 18, // 水花在鱼钩略上方爆开
+      surfaceY: this.surfaceY(true),
+      aboveSurface: false,
       splash: [],
       splashed: false,
     };
@@ -1350,26 +1785,39 @@ export class FishingGame {
       return;
     }
     l.t += dt;
-    const p = clamp(l.t / l.dur, 0, 1);
-    // 鱼沿抛物线从鱼钩处向上跃起再落回一点。
-    const rise = 1 - Math.pow(1 - p, 2);
-    l.fishY = lerp(l.fromY, l.surfaceY - 76, rise);
-    if (p > 0.72) l.fishY += (p - 0.72) / 0.28 * 30;
-    // 出水瞬间溅起水花（只触发一次）。
-    if (p >= 0.42 && !l.splashed) {
-      l.splashed = true;
-      for (let i = 0; i < 26; i += 1) {
-        l.splash.push({
-          x: l.x + rand(-16, 16),
-          y: l.surfaceY,
-          vx: rand(-150, 150),
-          vy: rand(-300, -120),
-          r: rand(2.5, 6),
-          life: rand(0.6, 1.0),
-          age: 0,
-        });
+    const rise = clamp(l.t / l.riseDur, 0, 1);
+    if (!l.aboveSurface) {
+      // 水下末段：钩继续上浮，鱼始终挂在钩上，不会突然跳到水面。
+      // 和收线一样用 smoothCruise 中段匀速，避免 smoothstep 在中段冲到 1.4 倍速
+      // 造成"出水前突然加速"；缓入缓出只放在起停两端。
+      const eased = smoothCruise(rise);
+      this.hook.y = lerp(l.fromY, this.waterTop() - 16, eased);
+      // 出水末段同样沿原路上浮：镜头继续退回浅水，不把背景留在深海。
+      this.descentCam = Math.max(0, this.hook.y - (this.waterTop() - 18));
+      if (rise >= 1) {
+        this.setView("above", true, true);
+        l.aboveSurface = true;
+        l.surfaceY = this.surfaceY(true);
+        this.hook.y = l.surfaceY - 74;
+        this.ripple = { x: l.x, y: l.surfaceY, age: 0 };
+        for (let i = 0; i < 26; i += 1) {
+          l.splash.push({
+            x: l.x + rand(-16, 16),
+            y: l.surfaceY,
+            vx: rand(-150, 150),
+            vy: rand(-300, -120),
+            r: rand(2.5, 6),
+            life: rand(0.6, 1.0),
+            age: 0,
+          });
+        }
+        l.splashed = true;
+        this.flash = Math.max(this.flash, 0.16);
       }
-      this.ripple = { x: l.x, y: l.surfaceY, age: 0 };
+    } else {
+      // 水面段：鱼挂在钩上轻轻晃动，越抬越高，直到结算卡弹出。
+      const p = clamp((l.t - l.riseDur) / Math.max(0.1, l.dur - l.riseDur), 0, 1);
+      this.hook.y = l.surfaceY - 74 - Math.sin(p * Math.PI) * 16;
     }
     for (const drop of l.splash) {
       drop.age += dt;
@@ -1396,8 +1844,13 @@ export class FishingGame {
     this.autoCastT = 0;
     this.hook = null;
     this.hooked = null;
+    this.dropPlan = null;
+    this.dropTrail = [];
     this.tug = null;
     this.holding = false;
+    // 没咬钩的临时鱼也要收走，否则每抛一竿就多留一条，鱼群只增不减。
+    // 这里遍历清理所有 biteOnly：即使中途 willBite/approachFish 被别的逻辑改过，也不会漏网。
+    this.fish = this.fish.filter((fish) => !fish.biteOnly);
     this.approachFish = null;
     // 只补缺少的几条，不整群替换，否则会看到鱼群瞬间凭空刷新。
     if (this.fish.length < 6) this.addSchool(6 - this.fish.length);
@@ -1891,6 +2344,10 @@ export class FishingGame {
     this.tugHint = "";
     this.hook = null;
     this.hooked = null;
+    this.dropPlan = null;
+    this.dropTrail = [];
+    this.activeFishLayer = -1;
+    this.reelFromY = 0;
     this.escaping = null;
     this.approachFish = null;
     this.popup = null;
@@ -1913,6 +2370,48 @@ export class FishingGame {
   }
 
   /**
+   * 分层鱼的固定世界位移基准：按"下潜到底"的镜头位移算一次，全程不变。
+   * 绘制时鱼群做 translate(0, -descentCam*FISH_PARALLAX) 的视差；鱼撒下时预先加这段
+   * 基准位移，才能在镜头沉到底时正好落在本层视野。收线时镜头倒退，鱼靠这段
+   * 固定世界坐标自然往下退出画面，浅水层的鱼则从上方进入——而不是被实时 cam
+   * 反复重钉到屏幕中央、跟着钩一起上浮。
+   */
+  fishWorldScroll() {
+    const bottom = this.H - 232;
+    const maxCam = Math.max(0, bottom - (this.waterTop() - 18));
+    return maxCam * FISH_PARALLAX;
+  }
+
+  /** 分层鱼世界的上边界：允许收线时从当前屏幕上方远处等待入场。 */
+  fishWorldFloor() {
+    return -this.fishWorldScroll() - FISH_EXIT_MARGIN;
+  }
+
+  /** 分层鱼世界的下边界：允许下潜时从当前屏幕下方远处等待入场。 */
+  fishWorldCeiling() {
+    return this.H + this.fishWorldScroll() + FISH_EXIT_MARGIN;
+  }
+
+  /**
+   * 水层的世界 y 区间。浅层正好占当前可见一屏；中层占下潜前半程；
+   * 深层占后半程直到钩底。旧版把三层等分进"一屏+视差行程"，中层起点
+   * 落在一屏之内，收线回水面时中层鱼仍停在屏幕中段，看起来就是深水鱼
+   * 跑进浅水区。这里按镜头可见窗口重新切分，回浅水时中/深层必在屏外。
+   */
+  layerWorldY(layer, t = 0) {
+    const top = this.waterTop() + 36;
+    const bottom = Math.max(top + 40, this.H - 150);
+    const scroll = this.fishWorldScroll();
+    const shallowEnd = this.H + FISH_EXIT_MARGIN;
+    const deepEnd = bottom + scroll + FISH_EXIT_MARGIN;
+    const deepStart = deepEnd - (bottom - top);
+    const ratio = Math.max(0, Math.min(1, t));
+    if (layer <= 0) return shallowEnd + (top - shallowEnd) * (1 - ratio);
+    if (layer === 1) return shallowEnd + (deepStart - shallowEnd) * ratio;
+    return deepStart + (deepEnd - deepStart) * ratio;
+  }
+
+  /**
    * 造一条鱼。atEdge=true 时从画面外的一侧入场，不会凭空出现在鱼群中央。
    * opts.def 指定鱼种（咬钩判定/访客专用）；opts.role 标记生态角色：
    * community 常驻小鱼群、visitor 限时大稀客、shoal 突发小鱼群、predator 捕食者。
@@ -1926,13 +2425,93 @@ export class FishingGame {
     // 贴图 faceRight!==false 表示头在贴图右侧、默认向右游；false 则向左游。
     const facing = isDirectionalSwimmer(def.colorKey) ? (def.faceRight !== false ? 1 : -1) : 0;
     const dir = facing || (Math.random() < 0.5 ? 1 : -1);
-    const y = rand(top, bottom);
+    // 按图鉴水深分层：浅水鱼在上方、深水鱼在下方，下沉途中才能看到不同水层的生态。
+    // 同一种鱼加一点个体差异，避免全挤在同一条水平线上。
+    // 若指定了 layer（下潜换层补进来的鱼），就把它放在该水层的高度区间里，
+    // 这样浅层鱼随镜头上移游出画面、当前层的鱼正好落在视野中央。
+    let depthY;
+    let layerCompensated = false;
+    if (opts.fillView) {
+      // 入水首次/开局：鱼铺在当前可见屏幕。下潜时随视差上浮，逐条从上边缘游出；
+      // 出屏后由 updateFish 从下方补新鱼进来，形成持续穿屏的动态。
+      const camY = (this.descentCam || 0) * FISH_PARALLAX;
+      if (opts.spreadColumn) {
+        // 首竿沿整条下潜水柱铺开：一部分在当前屏，其余分布到下方各层，
+        // 这样下潜沿途每层都有鱼，不必等短时间的一换一慢慢把它们换进来。
+        // 总数不增加（仍只有 target 条），只是把同样的鱼摊到整条水柱。
+        const t = opts.spreadColumn.t;
+        const ceiling = this.fishWorldCeiling() - 40;
+        depthY = camY + this.H * (0.35 + 0.6 * t) + rand(-40, 40);
+        depthY = Math.min(depthY, ceiling);
+      } else {
+        depthY = camY + rand(this.waterTop() + 50, this.H - 50);
+      }
+      layerCompensated = true;
+    } else if (opts.enterEdge) {
+      // 换层/出屏补鱼：从【运动来向的屏幕之外】进入，随视差连续穿屏。
+      // 下潜时鱼相对屏幕上浮，新鱼从下方屏外进；收线时鱼相对下沉，新鱼从上方屏外进。
+      // 绘制时 screenY = y - cam*FISH_PARALLAX，故 baseY = cam*系数 + 屏幕边缘位置。
+      // 这样鱼是从边缘游进来的，而不是在屏幕中间凭空出现（用户要的"互相动态过程"）。
+      const camY = (this.descentCam || 0) * FISH_PARALLAX;
+      const rising = this.phase === "tug" || this.phase === "landing";
+      if (rising) {
+        // 收线补鱼从当前屏幕上方进，但世界坐标不能低于它所属水层的上沿。
+        // 旧式 camY-rand 会把深水鱼算到浅水世界坐标，镜头退回水面时它们就停在
+        // 浅水区不往下走——正是"收线鱼全跑到浅水区"的根因。
+        const layer = opts.layer ?? layerOfRatio(this.underwaterDepthRatio());
+        const layerLo = this.layerWorldY(layer, 0);
+        depthY = Math.max(camY - rand(10, 110), layerLo);
+      } else {
+        // 下潜补鱼从屏幕下边缘之外进，rand 让同批鱼【纵向错落】，
+        // 随视差一条条上浮穿屏——连续鱼流，而不是同时到达的"一条带"。
+        // 旧版 clamp 到 layerHi 单点，同批鱼 y 全相等，挤在屏幕底部一行。
+        // 接近水柱尽头时屏幕下方已无空间（camY+H 超过世界下界），若还硬夹到下界
+        // 又会全挤成一条线；此时改铺在当前可见区下缘，保持纵向错落。
+        const ceiling = this.fishWorldCeiling() - 40;
+        // 起点贴着屏幕下缘（外 10~110px）：下潜全程只有几秒，若放到 30~260px
+        // 之外，一换一补进来的鱼赶不上镜头下沉，中途水柱会空一大段。
+        const lower = camY + this.H + 10;
+        if (lower < ceiling) {
+          depthY = lower + Math.random() * Math.min(100, ceiling - lower);
+        } else {
+          // 屏幕下缘已越过世界下界：在可见区下缘到 ceiling 之间分散铺开。
+          // 必须留 ceiling 以内的余量，否则 updateFish 会把它们全 clamp 到
+          // 同一个 ceiling，又挤成一条水平线。
+          const floor = Math.max(camY + this.H * 0.5, ceiling - 260);
+          depthY = floor + Math.random() * Math.max(40, ceiling - floor);
+        }
+      }
+      layerCompensated = true;
+    } else if (opts.layer !== undefined) {
+      // 鱼活在按镜头可见窗口切分的长水柱里（见 layerWorldY）：浅层占当前一屏，
+      // 中/深层依次在下潜行程的后半段。绘制时统一 translate(0, -cam*FISH_PARALLAX)，
+      // 镜头下沉浅水鱼出顶部、深水鱼从下方进入；收线回水面时中/深层已在屏外。
+      depthY = this.layerWorldY(opts.layer, Math.random());
+      layerCompensated = true;
+    } else {
+      depthY = depthToY(fishDepthRatio(def) + (Math.random() - 0.5) * 0.18, top, bottom);
+    }
+    // 分层鱼（含从边缘进场的）世界坐标可超出一屏，不能被 bottom 夹住——
+    // 否则下潜行程里鱼全挤在首屏，走不完"从下边缘进、上边缘出"的整段。
+    const y = layerCompensated ? depthY : clamp(depthY, top, bottom);
     // 水下环视：鱼活在世界带上（不是一屏），转头才看得到不同方向的鱼。
-    // 开局把鱼均匀撒在整条带上；补鱼时放在相机视野之外，从画面边缘游进来。
+    // 分层常驻鱼（fillView/enterEdge）必须撒在【当前相机视野附近】，否则世界带
+    // 比屏幕宽 2.6 倍，4 条目标鱼只有 1~2 条落在屏内，钩停稳的目标区就看着空。
+    // 只有普通背景鱼才撒满整条带，供转头时看到别处的生态。
     const camX = this.lookCamX();
-    const worldX = atEdge
-      ? camX + (dir > 0 ? -(W / 2 + 70) : W / 2 + 70)
-      : (camX - LOOK_WORLD_W / 2 + rand(0.08, 0.92) * LOOK_WORLD_W + LOOK_WORLD_W) % LOOK_WORLD_W;
+    const layered = opts.fillView || opts.enterEdge || opts.layer !== undefined;
+    let worldX;
+    if (layered) {
+      // 分层鱼横向撒在相机视野内（±0.42 屏宽），保证下一帧就能看到。
+      // 关键：分层鱼【永远不能】走 atEdge 的边缘钉死——那会把 worldX 固定在
+      // 屏幕左右两个点，连续补鱼就竖着叠成一列（用户截图四只鮟鱇叠在右侧）。
+      // 分层鱼的"进场"是上下边缘（靠 y 视差），横向本就该在视野内错开。
+      worldX = (camX + rand(-W * 0.42, W * 0.42) + LOOK_WORLD_W) % LOOK_WORLD_W;
+    } else if (atEdge) {
+      worldX = camX + (dir > 0 ? -(W / 2 + 70) : W / 2 + 70);
+    } else {
+      worldX = (camX - LOOK_WORLD_W / 2 + rand(0.08, 0.92) * LOOK_WORLD_W + LOOK_WORLD_W) % LOOK_WORLD_W;
+    }
     return {
       def,
       dir,
@@ -1940,6 +2519,16 @@ export class FishingGame {
       x: this.view === "under" ? this.lookScreenX(worldX) : (atEdge ? (dir > 0 ? -64 : W + 64) : rand(20, W - 20)),
       baseY: y,
       y,
+      layerCompensated,
+      // 记下补鱼时所属的水层档：深海某些档没有本层常驻种，会用邻近层的鱼兜底，
+      // 此时不能靠 fishLayer(def) 判断该不该重新撒到视野里，否则整层鱼全留在屏外。
+      spreadLayer: opts.layer ?? null,
+      layerFade: opts.layerFade ?? 1,
+      // 入场方式标记：enterEdge=从屏幕外进场（换层/补鱼），fillView=铺满可见屏（开局/停稳）。
+      // 仅作记录便于调试/测试，运动逻辑只看 layerCompensated。
+      enterEdge: !!opts.enterEdge,
+      fillView: !!opts.fillView,
+      retiring: false,
       speed: def.speed * rand(0.86, 1.14) * (W / 750),
       bob: rand(0, 4),
       phase: rand(0, Math.PI * 2),
@@ -1964,6 +2553,151 @@ export class FishingGame {
     return fishForSea(this.levelDef.sea)[0] || FISH[0];
   }
 
+  /**
+   * 指定水层档的常驻鱼：按真实海洋垂直生态带选物种池，而不是整条水柱
+   * 都抽当前海域的鱼。午夜深渊的上层是蓝海鱼、中层是暮光带鱼、底层才是深渊鱼；
+   * 钓获判定仍走本海域 pickFish，不受这里影响。
+   */
+  communityFishForLayer(layer, used = null, sea = this.levelDef.sea) {
+    const bandSea = bandSeaForLayer(sea, layer);
+    const all = fishForSea(bandSea).filter(isCommunityFish);
+    const rare = fishForSea(bandSea).filter((def) => def.tier === "rare");
+    // 常驻鱼 + 该带 rare 大稀客：深海各层普通鱼很少，纳入 rare 当背景巡游，
+    // 生态才不会空。不改钓获概率，也不进限时访客通道。
+    const candidates = [...all, ...rare];
+    // 同海域内仍按水深细分三层；跨深度带借鱼时用该带整池，保证浅/中/底物种明显不同。
+    let pool = bandSea === sea ? fishForLayer(sea, layer, candidates) : candidates;
+    // 某些海域本层的广布鱼不足两种（阳光浅滩底层只有扇贝、蓝色海域中层空池、
+    // 幽暗海沟底层空池），继续按单一主层抽就会让整屏刷同一种鱼。
+    // 不足两种时退回本带整池：都在同一海域，物种仍真实，只是不再单调。
+    if (pool.length < 2) pool = candidates;
+    if (!pool.length) pool = fishForSea(sea).filter(isCommunityFish);
+    if (!pool.length) return all[0] || rare[0] || FISH[0];
+    // 自己按物种轮转，而不是 pickCommunityDef——后者内部 filter(isCommunityFish)
+    // 会滤掉 rare，导致深海深层只剩一种普通鱼刷满屏。这里保证同层多种鱼轮换出场。
+    const counts = new Map();
+    for (const [id, n] of used || []) counts.set(id, n);
+    const min = Math.min(...pool.map((def) => counts.get(def.id) || 0));
+    const least = pool.filter((def) => (counts.get(def.id) || 0) === min);
+    return least[Math.floor(Math.random() * least.length)];
+  }
+
+  /**
+   * 换层/补鱼后只把本层常驻鱼【横向】按槽位错开，不碰纵向。
+   * 纵向位置由 fillView/enterEdge 决定并随视差连续穿屏——绝不能在换层时
+   * 把鱼重钉到层中心（那会让鱼在屏幕中间凭空出现/消失，破坏"互相动态过程"）。
+   */
+  spreadLayerFishX(layer) {
+    const cam = this.lookCamX();
+    // 只把【纵向还在屏内】的分层鱼拉回横向视野，纵向坐标一概不动：
+    // 旧层鱼靠视差穿出屏幕后，若横向漂到屏外就永远占位却看不见，水柱会空。
+    // 下潜/收线途中同样要排，否则沿途鱼从边缘生成后一路漂走，中途看着没鱼。
+    const here = this.fish.filter((fish) => {
+      if (fish.approaching || fish.biteOnly) return false;
+      if (!fish.layerCompensated) return false;
+      const screenY = fish.y - (this.descentCam || 0) * FISH_PARALLAX;
+      return screenY > -FISH_EXIT_MARGIN && screenY < this.H + FISH_EXIT_MARGIN;
+    });
+    if (!here.length) return;
+    const byId = new Map();
+    for (const fish of here) {
+      const id = fish.def?.id || "?";
+      if (!byId.has(id)) byId.set(id, []);
+      byId.get(id).push(fish);
+    }
+    const ordered = [];
+    for (let i = 0; ordered.length < here.length; i += 1) {
+      for (const list of byId.values()) if (list[i]) ordered.push(list[i]);
+    }
+    ordered.forEach((fish, i) => {
+      const xSlot = (i + 0.5) / ordered.length;
+      // 以相机为中心左右各铺 0.36 屏，鱼少时也不会被顶到屏幕外。
+      const worldX = (cam + (xSlot - 0.5) * W * 0.72 + LOOK_WORLD_W) % LOOK_WORLD_W;
+      // 换层那一刻不再瞬移：旧实现直接写 worldX/x，实测 0→1 层整群横跳 542px、
+      // 1→2 层跳 331px，玩家看到的就是"跨区域时画面闪一下/像重置"。
+      // 屏内鱼保持原巡游位置；只有已经漂出视野的才给一个目标槽位，
+      // 由 updateFish 按限速游回来——既不跳变，也不会让水柱空掉。
+      if (!this.lookIsVisible(fish.worldX, FISH_EXIT_MARGIN)) fish.slotTargetX = worldX;
+    });
+  }
+
+  /** 兼容旧调用：只做横向错开（纵向不再重钉，避免换层位置跳变）。 */
+  spreadLayerFish(layer) {
+    this.spreadLayerFishX(layer);
+  }
+
+  /**
+   * 下潜/收线换层：镜头进入新的水层档时补进该层常驻鱼。
+   * 旧层鱼不再淡出/加速退场——它们活在世界固定水层，随镜头视差连续穿屏，
+   * 下潜向上浮出上边缘、收线向下沉出下边缘。新鱼从运动来向的屏幕外游入。
+   * 一次性咬钩鱼、访客、正在接近的鱼、小鱼群都不动，避免打断钓鱼流程。
+   */
+  syncDepthLayer() {
+    // 下潜是浅→深换场；收线/出水时镜头原路上浮，鱼群也要深→浅倒着换回来。
+    if (this.view !== "under" || !this.hook) return;
+    if (!["dropping", "tug", "landing"].includes(this.phase)) return;
+    const layer = layerOfRatio(this.underwaterDepthRatio());
+    if (layer === this.activeFishLayer) return;
+    // 入水首次换层（-1 → 0）：直接清掉水面残留的鱼群，不与浅海鱼叠加淡出。
+    // 否则水面的鱼一边淡出、浅海鱼一边淡入，入水一屏会挤十几条，很假。
+    const firstEntry = this.activeFishLayer < 0;
+    this.activeFishLayer = layer;
+    // 换层【不再】把旧层鱼标记退场/加速拽走。鱼活在世界固定水层，随镜头视差
+    // 连续穿屏：下潜时浅层鱼一路向上浮出上边缘，收线时深层鱼一路向下沉出下边缘，
+    // 这才是"互相动态的过程"。旧层鱼继续留在鱼群，靠视差自然离开视野。
+    if (firstEntry) {
+      // 入水首次：清掉水面残留鱼群，铺满可见屏幕的一层浅水鱼。
+      // 水面残留的限时访客不带水层坐标，切到水下会钉在浅水屏位，必须清掉；
+      // 咬钩候选（biteOnly）虽然也是 visitor，但由独立路径接管，要保留。
+      const keep = this.fish.filter((fish) => fish.approaching || fish.biteOnly
+        || fish.role === "shoal" || fish.swallowT !== undefined);
+      this.fish = keep;
+    }
+    // 兜底：历史上从水面路径漏进来的普通常驻鱼没有水层坐标，y 是屏幕坐标，
+    // 强行转成世界坐标会把浅水鱼带进深水背景。直接清掉，下面按当前层重新撒鱼。
+    this.fish = this.fish.filter((fish) => fish.layerCompensated || fish.approaching
+      || fish.biteOnly || fish.swallowT !== undefined
+      || fish.role === "visitor" || fish.role === "shoal" || fish.predationRole);
+    // 只有【入水首次】才按 target 铺满可见屏（fillView）。
+    //
+    // 关键修复（用户反复反馈"下潜/收线一下子冒出一大堆鱼"的根因）：
+    // 旧实现每次换层都按本层 target 补满，而旧层鱼随视差还留在屏内没退场，
+    // 浅/中/深三层各补 4 条 → 总数叠到 12 条，全挤在视野里。
+    // 正确模型：常驻鱼活在世界水柱里随视差连续穿屏，出屏一条由 updateFish
+    // 一换一补一条，总数恒定；换层只是"接下来补进来的鱼换成新层品种"，
+    // 绝不额外灌鱼。入水首次没有旧鱼，才需要一次性铺满当前可见屏。
+    if (firstEntry) {
+      const target = this.communityTarget();
+      const used = this.communityUsed(this.fish.filter((fish) => !fish.approaching));
+      const alive = this.fish.filter((fish) => fish.spreadLayer === layer && !fish.approaching).length;
+      const refill = Math.max(0, target - alive);
+      const spreadCount = refill > 1 ? refill - Math.ceil(refill / 2) : 0;
+      for (let i = 0; i < refill; i += 1) {
+        // 留一半鱼在当前屏（开局有鱼看），另一半沿下潜水柱铺开（沿途每层都有鱼），
+        // 总数仍是 target 条，不会像旧版每层补满那样叠加到十几条。
+        const spreadIndex = spreadCount > 0 ? i - Math.ceil(refill / 2) : -1;
+        const spread = spreadIndex >= 0
+          ? { spreadColumn: { t: spreadIndex / Math.max(1, spreadCount) } } : {};
+        // 铺到深水柱的鱼用它落点所在层的鱼种，避免浅海小丑鱼出现在深水背景。
+        const fishLayer = spreadIndex >= 0
+          ? Math.min(DEPTH_LAYERS - 1, layer + 1 + Math.round(spreadIndex / Math.max(1, spreadCount) * (DEPTH_LAYERS - 1 - layer)))
+          : layer;
+        const def = this.communityFishForLayer(fishLayer, used);
+        used.set(def.id, (used.get(def.id) || 0) + 1);
+        // rare 在这里是"本层背景巡游"，不是限时访客：标成 community 才不会刚撒进视野就游走。
+        const fish = this.makeFish(true, {
+          def, layer: fishLayer, layerFade: 1, fillView: true, ...spread,
+          extra: { visitor: false, role: "community" },
+        });
+        this.fish.push(fish);
+      }
+    }
+    // 横向错开：把纵向还在屏内的分层鱼按槽位分布，不挤成一列；纵向不动。
+    // 下潜和收线途中也要排（不是只在入水首次），否则沿途鱼从边缘生成后横向漂走，
+    // 中途看着水柱是空的。
+    this.spreadLayerFishX(layer);
+  }
+
   /** 当前常驻鱼按物种计数，供限额抽样使用。 */
   communityUsed(list = this.fish) {
     const used = new Map();
@@ -1975,16 +2709,49 @@ export class FishingGame {
   }
 
   /**
-   * 常驻鱼目标条数：水下按世界带放大，但压到每屏约 4 条，避免大生物糊满画面。
-   * 关键上限：不能超过本海域鱼池的"物种限额总容量"（独居/中大型各 1、小体型各 3），
+   * 常驻鱼目标条数：真实海洋里视野中只有零星几条，越深越稀疏。
+   * 旧算法把水下按世界带放大到 11 条、撒鱼又集中到一屏，结果一屏挤了七八条
+   * 不同生物，既不科学也没下潜的孤寂感。现在水面仍按鱼群数量展示，
+   * 水下按当前生态层少量配置：下潜沿途浅/中/深各 4 条，不会越沉越空；
+   * 钩停稳的目标层补到 6 条（深层游动会游出视野，留 6 条才有 4 条左右常驻可见）。
+   * 关键上限：不能超过本海域鱼池的"物种限额总容量"（独居/中大型各 1、小体型各 2），
    * 否则 pickCommunityDef 在容量用尽后会 fallback 重新放行超限物种，导致章鱼/乌贼扎堆。
    */
   communityTarget() {
     const base = biteOdds(this.save, this.levelDef.id, activeItems(this)).fishCount;
-    const want = this.view === "under" ? Math.round(base * (LOOK_WORLD_W / W) * 0.48) : base;
-    const pool = fishForSea(this.levelDef.sea).filter(isCommunityFish);
+    let want = base;
+    if (this.view === "under") {
+      const layer = this.activeFishLayer >= 0
+        ? this.activeFishLayer
+        : layerOfRatio(this.underwaterDepthRatio());
+      // 下潜沿途少量；钩停稳的目标层撑起 8 秒等待和咬钩演出，需比沿途多一些。
+      const settled = ["waiting", "bite", "tug", "landing"].includes(this.phase);
+      want = settled ? [6, 6, 6][layer] ?? 6 : [4, 4, 4][layer] ?? 4;
+    }
+    // 容量口径必须与 communityFishForLayer 的候选池一致：那里把 rare 也纳入
+    // 常驻背景（深海各层普通鱼太少，不纳入就空）。若这里只算 mid，幽暗海沟
+    // 只有 3 种 mid => 容量 4，钩停稳的目标区永远最多 4 条，看着"几乎没鱼"。
+    const all = fishForSea(this.levelDef.sea);
+    const pool = [...all.filter(isCommunityFish), ...all.filter((def) => def.tier === "rare")];
     const capacity = pool.reduce((sum, def) => sum + speciesLimit(def), 0);
     return Math.min(want, capacity);
+  }
+
+  /**
+   * 水下常驻鱼的统一撒鱼参数。任何在钓鱼过程中补进来的鱼都必须走这里：
+   * 旧版 addSchool/replaceCaughtFish 用 makeFish 的默认屏幕坐标，补出来的鱼
+   * 没有 layerCompensated，收线时钩和背景一路上升，它们却钉在浅水屏位，
+   * 就是"鱼全跑到浅水区"反复复发的根源。
+   */
+  underwaterCommunityOpts(layer, base = {}) {
+    const settled = ["waiting", "bite"].includes(this.phase);
+    return {
+      ...base,
+      layer,
+      layerFade: 1,
+      ...(settled ? { fillView: true } : { enterEdge: true }),
+      extra: { role: "community", ...(base.extra || {}) },
+    };
   }
 
   /** 开局鱼群：尽量分散，避免一上来糊成一团。 */
@@ -1999,7 +2766,12 @@ export class FishingGame {
       let pick = null;
       let pickGap = -1;
       for (let attempt = 0; attempt < 8; attempt += 1) {
-        const candidate = this.makeFish(false, { def: this.communityFish(this.communityUsed(list)) });
+        const def = this.communityFish(this.communityUsed(list));
+        const candidate = under
+          ? this.makeFish(true, this.underwaterCommunityOpts(
+            layerOfRatio(this.underwaterDepthRatio()), { def },
+          ))
+          : this.makeFish(false, { def });
         const gap = list.length ? Math.min(...list.map((fish) => gapOf(fish, candidate))) : 999;
         if (gap > pickGap) {
           pickGap = gap;
@@ -2016,7 +2788,12 @@ export class FishingGame {
   addSchool(count) {
     const cap = this.communityTarget();
     for (let i = 0; i < count && this.fish.length < cap; i += 1) {
-      this.fish.push(this.makeFish(true, { def: this.communityFish(this.communityUsed()) }));
+      const def = this.communityFish(this.communityUsed());
+      this.fish.push(this.view === "under"
+        ? this.makeFish(true, this.underwaterCommunityOpts(
+          layerOfRatio(this.underwaterDepthRatio()), { def },
+        ))
+        : this.makeFish(true, { def }));
     }
   }
 
@@ -2024,7 +2801,12 @@ export class FishingGame {
   replaceCaughtFish(fish) {
     const index = this.fish.indexOf(fish);
     if (index < 0) return;
-    this.fish[index] = this.makeFish(true, { def: this.communityFish(this.communityUsed()) });
+    const def = this.communityFish(this.communityUsed());
+    this.fish[index] = this.view === "under"
+      ? this.makeFish(true, this.underwaterCommunityOpts(
+        fish.spreadLayer ?? layerOfRatio(this.underwaterDepthRatio()), { def },
+      ))
+      : this.makeFish(true, { def });
   }
 
   openSuccess() {
@@ -2341,6 +3123,10 @@ export class FishingGame {
     const oy = (this.H - dh) / 2;
     ctx.drawImage(art, ox, oy, dw, dh);
     this.homeLayout = { scale, ox, oy };
+
+    // 设计稿里的旧标题已在贴图上去掉（用相邻云霞纹理融合，保留原图构图与
+    // UI 对齐），这里直接绘制新游戏名即可，不需要再盖渐变底板。
+    this.drawHomeHeader();
 
     this.drawJumps();
     this.drawHomeLiveValues();
@@ -2880,17 +3666,24 @@ export class FishingGame {
     }
   }
 
+  /**
+   * 盖住设计稿里烤进背景的旧游戏名。标题区在原图约 x405~760 / y180~335，
+   * 换算到画布用同一套 homeLayout；底色取该区域采样的左珊瑚红→右灰绿渐变，
+   * 四周再叠一层羽化，让它像云霞本身的明暗过渡而不是贴上去的色块。
+   */
   drawHomeHeader() {
     const ctx = this.ctx;
-    const top = this.safeTop();
-    this.drawArtText("欢乐海钓", W / 2, top + 36, 33, "#fff4c6", "rgba(20,72,110,0.72)", 230);
-    this.text("落日湾 · 今日宜出海", W / 2, top + 66, 12, "rgba(255,250,232,0.92)", "center");
+    // 对齐设计稿标题区（原图 y180~330 → 画布约 y69~123）：标题落在带上缘，
+    // 副标题与分隔线依次往下。原先写死 safeTop()+36 会顶到屏幕最上方、和底板错位。
+    const baseY = this.homeLayout ? 180 * this.homeLayout.scale + this.homeLayout.oy : this.safeTop() + 60;
+    this.drawArtText("海钓小乐园", W / 2, baseY + 26, 33, "#fff6cf", "rgba(24,66,86,0.78)", 230);
+    this.text("落日湾 · 今日宜出海", W / 2, baseY + 58, 12, "rgba(255,250,232,0.95)", "center");
     ctx.save();
     ctx.strokeStyle = "rgba(255,255,255,0.55)";
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(W / 2 - 48, top + 83);
-    ctx.lineTo(W / 2 + 48, top + 83);
+    ctx.moveTo(W / 2 - 48, baseY + 76);
+    ctx.lineTo(W / 2 + 48, baseY + 76);
     ctx.stroke();
     ctx.restore();
   }
@@ -4174,33 +4967,41 @@ export class FishingGame {
         break;
       }
       case "dragoncandle": {
-        // 烛阴冥龙：口衔烛火——嘴边一团跳动的暖焰，加上不断升起的火烬。
-        // 旧版只画 6 粒很小的余烬，在水族馆/水下缩到百来像素时几乎看不见。
+        // 烛阴冥龙：口衔烛火——贴图本身已经画好了头/尾的烛焰，特效只补"热流"而不是再画一堆假火。
+        // 旧版把余烬画成一对对称 quadratic 弧的米色椭圆，飘在头顶像贴上去的圈，非常假。
+        // 现在用细长的火舌 + 真正的小火星：火舌底部连着贴图火焰、顶端尖细并向上飘散。
         const fx = x + dir * r * 0.66;
-        const fy = y - r * 0.3;
-        const flicker = 0.86 + 0.14 * Math.sin(t * 7.3);
-        const flame = ctx.createRadialGradient(fx, fy, 1, fx, fy, r * 0.62 * flicker);
-        flame.addColorStop(0, "rgba(255,246,198,0.92)");
-        flame.addColorStop(0.35, "rgba(255,180,84,0.62)");
-        flame.addColorStop(0.72, "rgba(255,116,52,0.24)");
-        flame.addColorStop(1, "rgba(255,96,40,0)");
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = flame;
-        ctx.beginPath();
-        ctx.arc(fx, fy, r * 0.62 * flicker, 0, Math.PI * 2);
-        ctx.fill();
-        for (let i = 0; i < 10; i += 1) {
-          const p = (t * 0.55 + i / 10) % 1;
-          const px = fx + Math.sin(t * 2.6 + i * 1.9) * r * 0.22;
-          const py = fy - p * r * 1.25;
-          const size = (2.6 + (1 - p) * 4.2) * Math.max(0.7, r / 46);
-          ctx.globalAlpha = alpha * (1 - p) * 0.95;
-          ctx.fillStyle = i % 3 === 0 ? "#fff3c4" : i % 2 ? "#ffcf72" : "#ff8a4c";
+        const fy = y - r * 0.34;
+        for (let i = 0; i < 4; i += 1) {
+          const p = (t * 0.72 + i / 4) % 1;
+          const sway = Math.sin(t * 3.1 + i * 1.7) * r * 0.1;
+          const bx = fx + sway * (0.3 + p);
+          const by = fy - p * r * 0.95;
+          // 火舌：底宽顶尖的水滴轮廓，width 随上升收窄，绝不画成闭合椭圆。
+          const half = r * (0.12 - p * 0.085);
+          const len = r * (0.3 - p * 0.14);
+          ctx.globalAlpha = alpha * (1 - p) * 0.72;
+          const fg = ctx.createLinearGradient(bx, by + half, bx, by - len);
+          fg.addColorStop(0, "rgba(255,214,132,0.86)");
+          fg.addColorStop(0.55, "rgba(255,142,64,0.5)");
+          fg.addColorStop(1, "rgba(255,90,44,0)");
+          ctx.fillStyle = fg;
           ctx.beginPath();
-          ctx.moveTo(px, py - size);
-          ctx.quadraticCurveTo(px + size * 0.7, py, px, py + size * 0.8);
-          ctx.quadraticCurveTo(px - size * 0.7, py, px, py - size);
+          ctx.moveTo(bx - half, by + half * 0.5);
+          ctx.quadraticCurveTo(bx - half * 0.2, by - len * 0.2, bx, by - len);
+          ctx.quadraticCurveTo(bx + half * 0.2, by - len * 0.2, bx + half, by + half * 0.5);
+          ctx.quadraticCurveTo(bx, by + half, bx - half, by + half * 0.5);
+          ctx.closePath();
           ctx.fill();
+        }
+        // 细小的火星：点状光斑，尺寸只有火舌的零头，不再有"椭圆圈"的观感。
+        for (let i = 0; i < 9; i += 1) {
+          const p = (t * 0.62 + i / 9) % 1;
+          const px = fx + Math.sin(t * 2.6 + i * 1.9) * r * 0.28 * (0.4 + p);
+          const py = fy - p * r * 1.35;
+          ctx.globalAlpha = alpha * (1 - p) * 0.9;
+          glowOrb(px, py, (1.6 + intensity) * (1 - p * 0.4) * Math.max(0.8, r / 42),
+            "rgba(255,250,226,0.95)", "rgba(255,178,86,0.52)", "rgba(255,104,44,0)");
         }
         break;
       }
@@ -4387,16 +5188,11 @@ export class FishingGame {
         ctx.lineTo(ex + dir * r * 1.5, ey + r * 0.32);
         ctx.closePath();
         ctx.fill();
-        // 3) 竖瞳：深色瞳孔 + 高光点，随脉动收缩。
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = "rgba(30,16,48,0.92)";
-        ctx.beginPath();
-        ctx.ellipse(ex, ey, r * (0.06 + 0.03 * (1 - pulse)), r * 0.19, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "rgba(255,248,214,0.95)";
-        ctx.beginPath();
-        ctx.arc(ex - dir * r * 0.02, ey - r * 0.07, r * 0.035, 0, Math.PI * 2);
-        ctx.fill();
+        // 3) 贴图本身已经有黄色独眼，这里只补一枚小小的暖色高光点。
+        // 旧版在眼睛中央叠了一个 r*0.19 高的纯黑竖椭圆，看起来像又长了一只黑眼。
+        ctx.globalAlpha = alpha * (0.45 + pulse * 0.35);
+        glowOrb(ex - dir * r * 0.03, ey - r * 0.05, r * 0.09,
+          "rgba(255,252,226,0.9)", "rgba(255,214,138,0.4)", "rgba(255,196,108,0)");
         // 4) 身侧触须状暗影：填充的渐隐暗带，缓慢摆动，呼应深海守望者形象。
         for (let i = 0; i < 4; i += 1) {
           const sw = ctx.createLinearGradient(x, y + r * 0.3, x - dir * r * 1.2, y + r);
@@ -4520,6 +5316,181 @@ export class FishingGame {
           glowOrb(px, py, (1.8 + (1 - p) * 2) * 2.4,
             "rgba(240,255,244,0.95)", "rgba(150,248,200,0.55)", "rgba(110,230,170,0)");
         }
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      // ── 本轮新增的传说/神话：每款一套专属原语，彼此不复用、不再套统一光圈 ──
+      case "sunfins": {
+        // 金帆鱼：背帆抖落的碎金光斑，随波浪从背鳍向右前方飘散，像阳光碎在海面。
+        for (let i = 0; i < 9; i += 1) {
+          const p = (t * 0.32 + i / 9) % 1;
+          const gx = x + dir * (r * 0.1 + p * r * 1.3) + Math.sin(t * 1.7 + i) * r * 0.12;
+          const gy = y - r * 0.42 - p * r * 0.5 + Math.cos(t * 2 + i * 1.3) * r * 0.1;
+          ctx.globalAlpha = alpha * (1 - p) * 0.92;
+          star(gx, gy, (3 + intensity * 2.2) * (1 - p * 0.5), "#ffe8a0", t + i);
+        }
+        // 帆顶一道流动的金光带
+        const sg = ctx.createLinearGradient(x - dir * r * 0.3, y - r * 0.7, x + dir * r * 0.9, y - r * 0.7);
+        sg.addColorStop(0, "rgba(255,232,150,0)");
+        sg.addColorStop(0.5, "rgba(255,226,140,0.75)");
+        sg.addColorStop(1, "rgba(255,244,200,0)");
+        ribbon(Array.from({ length: 13 }, (_, i) => {
+          const u = i / 12;
+          return { x: x - dir * r * 0.3 + dir * u * r * 1.2,
+            y: y - r * 0.68 + Math.sin(u * 5 + t * 1.5) * r * 0.07, w: r * 0.035 };
+        }), sg);
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      case "coralkirin": {
+        // 珊瑚麒麟：角上抽出的珊瑚新枝——贴着头部向上生长的珊瑚状分叉点阵，
+        // 与珊瑚仙灵的环绕花完全不同（那款是环绕，这款是向上抽枝）。
+        for (let i = 0; i < 2; i += 1) {
+          const bx = x + dir * r * (0.34 + i * 0.2);
+          const by = y - r * 0.5;
+          for (let j = 0; j < 5; j += 1) {
+            const grow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 1.3 + i * 2 + j));
+            const cy = by - grow * r * (0.5 + j * 0.16);
+            const cx = bx + Math.sin(j * 1.7 + i) * r * 0.16;
+            ctx.globalAlpha = alpha * grow * 0.9;
+            glowOrb(cx, cy, (4 + intensity * 2) * (1 - j * 0.1),
+              "rgba(255,246,250,0.95)", "rgba(255,178,214,0.6)", "rgba(255,140,190,0)");
+            glowOrb(cx + Math.cos(j * 2.1) * r * 0.13, cy - r * 0.12, 3.2,
+              "rgba(255,250,252,0.9)", "rgba(255,196,224,0.5)", "rgba(255,150,200,0)");
+          }
+        }
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      case "tridentwhale": {
+        // 海皇戟鲸：肩侧三叉戟纹随呼吸亮起，额冠珍珠点出星芒，
+        // 鲸身前方推开真正的海流——一层半透明、末端渐隐的水流线，不是彩色飘带。
+        const pulse = 0.5 + 0.5 * Math.sin(t * 1.8);
+        const finX = x - dir * r * 0.1;
+        const finY = y + r * 0.42;
+        glowOrb(finX, finY, r * (0.3 + pulse * 0.05),
+          `rgba(255,232,158,${0.32 + pulse * 0.16})`,
+          "rgba(255,200,105,0.14)", "rgba(255,190,90,0)");
+        star(x + dir * r * 0.66, y - r * 0.32, r * (0.045 + pulse * 0.012),
+          "rgba(255,246,214,0.9)");
+        // 海流：贴着鲸身从后往前铺开的细水流线。低透明青白、逐段渐隐、
+        // 正弦起伏模拟水压，线宽沿流向收窄到消失——像鲸游过推开的水，而非实心彩带。
+        const muzzleX = x + dir * r * 0.85;        // 吻部前方起点
+        for (let k = 0; k < 9; k += 1) {
+          // 黄金比错开各层的位置，避免等间距排成"琴弦"；长度也参差。
+          const lane = ((k * 0.618) % 1) * 2 - 1;
+          const drift = t * 0.9 + k * 1.31;        // 各层错相流动
+          const y0 = y + lane * r * 0.58;
+          const reach = r * (0.7 + ((k * 0.37) % 1) * 0.85 + 0.18 * Math.sin(drift));
+          // 一段一段描，越往流向前方越淡、越细
+          const seg = 14;
+          for (let i = 0; i < seg; i += 1) {
+            const u0 = i / seg;
+            const u1 = (i + 1) / seg;
+            const fade = (1 - u0) * (1 - u0);
+            if (fade < 0.02) continue;
+            const px = (u) => muzzleX + dir * u * reach;
+            const py = (u) => y0 + Math.sin(u * 6.5 - drift) * r * 0.055 * (0.4 + u)
+              + u * lane * r * 0.12;
+            ctx.globalAlpha = alpha * fade * 0.3;
+            ctx.strokeStyle = k % 3 === 0 ? "rgba(196,236,250,0.9)" : "rgba(150,214,240,0.75)";
+            ctx.lineWidth = Math.max(0.6, r * 0.018 * (1 - u0 * 0.8));
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(px(u0), py(u0));
+            ctx.lineTo(px(u1), py(u1));
+            ctx.stroke();
+          }
+        }
+        // 鲸身下缘几颗被海流卷起的气泡
+        for (let k = 0; k < 5; k += 1) {
+          const p = (t * 0.16 + k / 5) % 1;
+          const bx = finX - dir * r * (0.06 + Math.sin(k * 2.3) * 0.16);
+          const by = finY - p * r * 1.05;
+          ctx.globalAlpha = alpha * (1 - p) * 0.5;
+          glowOrb(bx, by, r * (0.02 + p * 0.012),
+            "rgba(224,246,255,0.85)", "rgba(168,220,244,0.35)", "rgba(150,210,240,0)");
+        }
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      case "duskserpent": {
+        // 幽蓝海鲲：鲲化为鹏——背上升起的羽状光羽，逐片从翼根舒展，冷蓝带微光。
+        for (let i = 0; i < 7; i += 1) {
+          const p = (t * 0.26 + i / 7) % 1;
+          const fx = x - dir * r * 0.3 - dir * p * r * 1.1;
+          const fy = y - r * 0.35 - p * r * 0.7;
+          const fs = (7 + intensity * 3) * (1 - p * 0.4);
+          ctx.save();
+          ctx.translate(fx, fy);
+          ctx.rotate(-dir * 0.5 + Math.sin(t + i) * 0.18);
+          ctx.globalAlpha = alpha * (1 - p) * 0.85;
+          const fg = ctx.createLinearGradient(0, -fs, 0, fs);
+          fg.addColorStop(0, "rgba(226,242,255,0.9)");
+          fg.addColorStop(1, "rgba(110,168,240,0.35)");
+          ctx.fillStyle = fg;
+          ctx.beginPath();
+          ctx.moveTo(0, -fs);
+          ctx.quadraticCurveTo(fs * 0.5, 0, 0, fs);
+          ctx.quadraticCurveTo(-fs * 0.2, 0, 0, -fs);
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      case "midnightwhale": {
+        // 冥夜龙鲸：额顶烛焰向上飘出暖色火烬，逐粒升腾后熄灭，深海里的引路烛火。
+        for (let i = 0; i < 8; i += 1) {
+          const p = (t * 0.4 + i / 8) % 1;
+          const hx = x + dir * r * 0.5 + Math.sin(t * 2 + i * 1.9) * r * 0.14;
+          const hy = y - r * 0.72 - p * r * 1.05;
+          ctx.globalAlpha = alpha * (1 - p) * 0.9;
+          glowOrb(hx, hy, (5 + intensity * 3) * (1 - p * 0.5),
+            "rgba(255,250,220,0.98)", "rgba(255,170,70,0.6)", "rgba(255,110,40,0)");
+        }
+        // 烛芯处一团稳定的暖焰核心
+        glowOrb(x + dir * r * 0.5, y - r * 0.7, (10 + intensity * 5),
+          "rgba(255,252,230,0.95)", "rgba(255,190,90,0.55)", "rgba(255,120,50,0)");
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      case "echowhale": {
+        // 回声巨鲸：从头部向前推出一圈圈可见的声纹（填充弧带而非闭合椭圆），
+        // 每一道随时间向外扩张、逐渐淡出，像鲸歌在深渊里回荡。
+        for (let i = 0; i < 3; i += 1) {
+          const p = (t * 0.3 + i / 3) % 1;
+          const rad = r * (0.45 + p * 1.25);
+          ctx.globalAlpha = alpha * (1 - p) * 0.62;
+          arcBand(x + dir * r * 0.55, y, rad, -Math.PI * 0.42, Math.PI * 0.42,
+            r * (0.05 + (1 - p) * 0.05), i === 1 ? "rgba(190,255,236,0.85)" : "rgba(140,214,255,0.7)");
+        }
+        ctx.globalAlpha = alpha;
+        break;
+      }
+      case "starchart": {
+        // 星图鱼：鳞片星座被点亮——沿身体排布的星点依次明灭，并由细星线连成星座，
+        // 额头那颗主星更亮，表达「海图」而非普通发光。
+        for (let i = 0; i < 6; i += 1) {
+          const sx = x - dir * r * (0.6 - i * 0.22);
+          const sy = y + Math.sin(i * 1.8 + t * 0.5) * r * 0.16;
+          const blink = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * 2 + i * 1.4));
+          ctx.globalAlpha = alpha * blink;
+          star(sx, sy, (3 + intensity * 2) * blink, "#fff0b8", t * 0.5 + i);
+          if (i > 0) {
+            const px = x - dir * r * (0.6 - (i - 1) * 0.22);
+            const py = y + Math.sin((i - 1) * 1.8 + t * 0.5) * r * 0.16;
+            ctx.globalAlpha = alpha * 0.35;
+            ctx.strokeStyle = "rgba(255,236,170,0.6)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(sx, sy);
+            ctx.stroke();
+          }
+        }
+        glowOrb(x + dir * r * 0.6, y - r * 0.3, (9 + intensity * 4),
+          "rgba(255,252,220,0.95)", "rgba(255,222,130,0.55)", "rgba(255,190,90,0)");
         ctx.globalAlpha = alpha;
         break;
       }
@@ -6325,30 +7296,89 @@ export class FishingGame {
     ctx.translate(kick, 0);
     if (this.view === "above") {
       this.safeDraw(() => this.drawAboveWater());
+      // 上鱼末段切回水面：钩、线和咬着钩的鱼要一直画到结算卡出现。
+      if (this.phase === "landing" && this.hook && this.hooked) {
+        // 出水后钩要压在鱼嘴前面，才看得出是被钓上来的，而不是鱼贴在线旁。
+        this.safeDraw(() => this.drawHookedFish());
+        this.safeDraw(() => this.drawLineAndHook());
+        this.safeDraw(() => this.drawLanding());
+      }
     } else {
       // 先用当前海域的水色兜底：即使某张背景贴图没加载/加载失败，
       // 也不会只剩容器底色，看起来像整屏坏掉。
       // 水下 360° 环视：宽幅全景带横向循环滚动 + 海域色调叠加做纵深。
       this.safeDraw(() => this.drawUnderwaterPanorama());
       this.safeDraw(() => this.drawBubbles());
-      // 诱鱼粉只在读秒期间存在，与鱼咬不咬钩无关。等待期画在鱼群之前（粉在水里、
-      // 鱼游过粉）；咬钩/收线后改画在钩与鱼之后，避免大鱼贴钩时把闪光整片盖住。
-      const attractBehindFish = this.phase === "waiting" || this.phase === "idle" || this.phase === "casting";
+      this.safeDraw(() => this.drawDescentMotes());
+      // 诱鱼粉一律画在鱼群之前：咬钩后鱼（尤其龙虾/水母这类大个体）贴着钩，
+      // 若把绿光和闪粉画在鱼之上就会糊住生物的脸和身体，看起来像被遮挡。
+      // 鱼游过粉层仍然成立，只是闪光不会再压到生物身上。
+      const attractBehindFish = true;
       if (attractBehindFish) this.safeDraw(() => this.drawAttractFx());
       // 水下只画视野内的鱼：世界带比屏幕宽，转头时别的方向的鱼在带子上但不在视野。
       const visible = this.fish.filter((fish) => fish.approaching || this.lookIsVisible(fish.worldX ?? fish.x));
       const ordered = visible.sort((a, b) => a.y - b.y);
-      for (const fish of ordered) this.safeDraw(() => this.drawSwimmer(fish));
-      if (this.predation && this.predation.active) this.safeDraw(() => this.drawPredator(this.predation));
+      // 鱼活在世界固定水层：撒鱼时不加实时相机补偿（见 makeFish），绘制时按
+      // descentCam 做等幅视差（FISH_PARALLAX=2.0，行程覆盖整屏）。
+      // 镜头下沉，鱼相对屏幕【向上】连续掠过并从上边缘退出；镜头上浮，鱼相对
+      // 【向下】从下边缘退出——与钩子升降严格联动、方向相反的互相动态过程。
+      // 换层不再有额外退场位移：鱼全程只随视差匀速穿屏，消失时机 = 真正游出边缘。
+      // 咬钩鱼（approaching）不加视差：它要准确游到钩子位置，钩子本身不受视差。
+      const fishScroll = (this.descentCam || 0) * FISH_PARALLAX;
+      for (const fish of ordered) {
+        // 外层 alpha 统一管理（layerFade 目前恒为 1，保留字段便于将来做软过渡）。
+        ctx.save();
+        ctx.globalAlpha *= fish.layerFade ?? 1;
+        // 咬钩/收线时，钩边上的背景鱼让位：否则海马、水母之类会压在咬钩生物身上，
+        // 看起来像咬钩的鱼被挡住。淡出而不是瞬移，鱼群仍然自然。
+        if ((this.phase === "bite" || this.phase === "tug") && this.hook && !fish.approaching) {
+          const near = Math.hypot((fish.x - this.hook.x) * 0.8, fish.y - this.hook.y);
+          if (near < 190) ctx.globalAlpha *= clamp((near - 78) / 112, 0, 1);
+        }
+        // 纯视差平移：只有分层常驻鱼（layerCompensated，y 是世界水层坐标）才跟着
+        // 镜头视差穿屏。饵鱼/水面残留等非分层鱼的 y 本就是屏幕坐标，若也减 fishScroll
+        // 会被整体拽到屏幕上方之外——这正是"目标区空空没鱼"的根因之一。
+        if (fishScroll > 0 && fish.layerCompensated && !fish.approaching) {
+          // 裁剪框必须在【屏幕坐标系】里建立，再平移去画鱼。
+          // 之前写成"先 translate 再 rect/clip"，裁剪框会跟着鱼一起上移：
+          // 下潜到底 fishScroll≈700 时，框的下边缘从 H+260 移到屏幕 y≈253，
+          // 鱼身被一条笔直的水平线切掉，只剩背鳍露在外面——就是"鱼被遮挡"的根因。
+          // 顺序反过来后，框固定在屏幕外扩一圈的位置，只裁掉真正跑出画面的部分。
+          const margin = 260;
+          ctx.beginPath();
+          ctx.rect(-margin, -margin, W + margin * 2, this.H + margin * 2);
+          ctx.clip();
+          ctx.translate(0, -fishScroll);
+        }
+        this.safeDraw(() => this.drawSwimmer(fish));
+        ctx.restore();
+      }
+      // 捕食者追的是水下鱼群，y 已改成世界水柱坐标，同样要随镜头视差反向穿屏。
+      if (this.predation && this.predation.active) {
+        ctx.save();
+        if (fishScroll > 0) {
+          // 同水下鱼：先在屏幕坐标建裁剪框，再做视差平移。
+          // 反过来的话框会跟着捕食者上移，把它横向切掉半截。
+          const margin = 260;
+          ctx.beginPath();
+          ctx.rect(-margin, -margin, W + margin * 2, this.H + margin * 2);
+          ctx.clip();
+          ctx.translate(0, -fishScroll);
+        }
+        this.safeDraw(() => this.drawPredator(this.predation));
+        ctx.restore();
+      }
       this.safeDraw(() => this.drawEscaping());
       this.safeDraw(() => this.drawSonar());
-      if (this.hook && (this.phase === "casting" || this.phase === "waiting" || this.phase === "bite" || this.phase === "tug")) {
+      if (this.dropTrail.length) this.safeDraw(() => this.drawDropTrail());
+      if (this.hook && ["casting", "dropping", "waiting", "bite", "tug", "landing"].includes(this.phase)) {
         this.safeDraw(() => this.drawLineAndHook());
       }
-      if ((this.phase === "bite" || this.phase === "tug") && this.hooked && this.hook) {
+      if ((this.phase === "bite" || this.phase === "tug" || this.phase === "landing") && this.hooked && this.hook) {
         this.safeDraw(() => this.drawHookedFish());
       }
-      if (!attractBehindFish) this.safeDraw(() => this.drawAttractFx());
+      // 不画右侧深度尺：尺上米数跟着钩飞快变化，但常驻生物钉在各自水层不动，
+      // 两个信号互相矛盾（"深度一直在涨，鱼却停在原地"），直接去掉避免误会。
       if (this.phase === "landing" && this.landing) this.safeDraw(() => this.drawLanding());
       // 水下视角同样要有安慰/提示气泡：鱼溜走、脱钩、等待时不再是一片空钩没反馈。
       this.safeDraw(() => this.drawUnderwaterReaction());
@@ -6373,12 +7403,36 @@ export class FishingGame {
    * 三层视差——全景带（主体，最慢）、光柱（中速）、气泡/鱼群（各自独立运动，最快）——
    * 让左右拖动像真的转头看四周，而不是把一张平图拖走。
    */
+  /** 当前水下镜头的纵向深度比例 0~1：由钩子真实下潜量驱动，没下钩时停在中层。 */
+  underwaterDepthRatio() {
+    const maxDrop = Math.max(1, (this.H - 232) - (this.waterTop() - 18));
+    const drop = this.descentCam || 0;
+    if (!this.hook && drop <= 0) return 0.28;
+    return clamp(drop / maxDrop, 0, 1);
+  }
+
+  /** 入水浅水层混合比例：下潜流程中从 1 淡出到 0，手动切水下不叠加。 */
+  shallowBlend() {
+    const dropping = this.hook && ["dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+    if (!dropping) return 0;
+    // 旧版 0.36 让浅水一下就退场，幽暗海沟像是"入水就到海沟"。
+    // 放宽到 0.55：浅水/中层有肉眼可见的一段路程，才接得上深海生态。
+    return clamp(1 - this.underwaterDepthRatio() / 0.55, 0, 1);
+  }
+
+  /**
+   * 下潜全景的放大倍数：决定整幅海景纵向能滚多远。
+   * 幽暗海沟水柱极深，若沿用浅海的 2.35，滚一屏就到底、失去纵深；
+   * 放到 3.15 让整条峡谷真的从上缘掠到下缘，配合更长的下潜时间才有"极深"感。
+   */
+  descentZoom(sea) {
+    return sea === "glow" ? 3.15 : sea === "abyss" ? 2.7 : 2.35;
+  }
+
   drawUnderwaterPanorama() {
     const ctx = this.ctx;
     const sea = this.levelDef?.sea;
     const seaInfo = SEA_INFO[sea];
-    // 每个海域用自己的专属水下全景；找不到时回退到 pano_under 兜底。
-    const pano = this.images[seaInfo?.pano] || this.images.pano_under;
     const tint = seaInfo?.tint || "#2ec6ea";
     // 海域底色兜底。
     const fallback = ctx.createLinearGradient(0, 0, 0, this.H);
@@ -6386,34 +7440,66 @@ export class FishingGame {
     fallback.addColorStop(1, "#082e4d");
     ctx.fillStyle = fallback;
     ctx.fillRect(0, 0, W, this.H);
-    if (!pano?.width) return;
-    const f = panoramaScroll(this.lookX, pano.width, pano.height, W, this.H);
-    // 横向循环平铺三份，保证 lookX 到两端仍有画面、无缝衔接。
-    ctx.save();
-    // 相邻两份各多画 1px：小数偏移下 canvas 在拼缝处不会露出底色的细竖线。
-    for (let k = -1; k <= 1; k += 1) {
-      const x = f.ox + k * f.period;
-      ctx.drawImage(pano, x, f.oy, f.dw + 1, f.dh);
+
+    const depth = this.underwaterDepthRatio();
+    const diving = this.hook && ["dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+    // 画一张全景：横向循环三份无缝平铺，相邻两份各多画 1px 消除小数偏移拼缝。
+    const drawPano = (key, zoom, localDepth, alpha) => {
+      const pano = this.images[key] || this.images.pano_under;
+      if (!pano?.width || alpha <= 0.01) return;
+      const f = panoramaScroll(this.lookX, pano.width, pano.height, W, this.H, zoom, 0, localDepth);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      for (let k = -1; k <= 1; k += 1) {
+        const x = f.ox + k * f.period;
+        ctx.drawImage(pano, x, f.oy, f.dw + 1, f.dh);
+      }
+      ctx.restore();
+    };
+
+    if (diving) {
+      // 背景跟着鱼群一起分层：浅/中/深三层用不同海域的水下全景，
+      // 层边界交叠淡入淡出，层内各自滚一遍完整峡谷。
+      // 这样幽暗海沟只有沉到最底层才出现，浅水层之后先是深渊、再到沟底。
+      const segments = backgroundSegments(sea, depth);
+      segments.forEach((seg) => {
+        if (seg.weight <= 0.01) return;
+        const zoom = this.descentZoom(seg.sea);
+        // 用 scrollDepth 而非段内进度：浅/中段只滚全景的开阔水域部分，
+        // 避免把图底部自带的白沙/礁石海床带进中层交界；只有最后一段滚到沟底。
+        drawPano(SEA_INFO[seg.sea]?.pano, zoom, seg.scrollDepth, seg.weight);
+      });
+    } else {
+      // 手动切水下（无下钩流程）仍看本海域原生全景，不叠加浅水过渡。
+      drawPano(seaInfo?.pano, this.descentZoom(sea), depth, 1);
     }
-    ctx.restore();
+
     // 海域色调：浅海偏青、珊瑚偏暖、深海偏紫，低透明度叠加保留全景细节。
     // 幽暗海沟全景本身已是深蓝黑水彩，tint 只做极轻统一；
     // 若沿用旧紫粉图时代的 0.34 亮紫覆盖，会把深蓝图染回紫粉、并冲淡峡壁细节。
-    const tintAlpha = sea === "glow" ? 0.06
+    const tintAlpha = (sea === "glow" ? 0.06
       : sea === "coral" ? 0.2
-        : (sea === "deep" || sea === "abyss") ? 0.34 : 0.12;
+        : (sea === "deep" || sea === "abyss") ? 0.34 : 0.12) * (1 - depth * 0.5);
     ctx.save();
     ctx.globalAlpha = tintAlpha;
     ctx.fillStyle = tint;
     ctx.fillRect(0, 0, W, this.H);
     ctx.restore();
+    // 深度衰减：水面明亮，越往下越暗。浅海/珊瑚海床还有余光，
+    // 幽暗海沟到了深处几乎全黑，只留下生物自身的微光。
+    const darkMax = sea === "glow" || sea === "abyss" ? 0.74
+      : sea === "deep" ? 0.6 : 0.42;
+    if (depth > 0) {
+      ctx.fillStyle = `rgba(2,7,20,${(depth * darkMax).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, this.H);
+    }
     // 中景光柱：随 lookX 以略快速度平移，制造纵深。
     this.drawUnderwaterRays();
     // 上下暗角：顶部亮、底部深，强化"往深处看"的空间感。
     const vign = ctx.createLinearGradient(0, 0, 0, this.H);
     vign.addColorStop(0, "rgba(4,26,48,0.06)");
     vign.addColorStop(0.62, "rgba(4,26,48,0)");
-    vign.addColorStop(1, "rgba(4,20,40,0.34)");
+    vign.addColorStop(1, `rgba(4,20,40,${(0.34 + depth * 0.3).toFixed(3)})`);
     ctx.fillStyle = vign;
     ctx.fillRect(0, 0, W, this.H);
   }
@@ -6422,22 +7508,56 @@ export class FishingGame {
   drawUnderwaterRays() {
     const ctx = this.ctx;
     const drift = this.lookX * 44;
+    // 镜头下沉时，光柱的起点/终点跟着上移，能直观看到"往下掉"。
+    const scroll = (this.descentCam || 0) * 0.22;
+    // 阳光随深度衰减：水面明亮，越深光柱越弱，深处几乎只剩生物微光。
+    const light = 1 - this.underwaterDepthRatio() * 0.9;
     ctx.save();
     ctx.globalCompositeOperation = "screen";
     for (let i = 0; i < 4; i += 1) {
       const x = ((i * 108 + drift + 40) % (W + 160)) - 80;
       const sway = Math.sin(this.time * 0.5 + i) * 10;
-      const g = ctx.createLinearGradient(x, 0, x + 46, this.H * 0.82);
-      g.addColorStop(0, "rgba(210,248,255,0.16)");
+      const y0 = -scroll % (this.H + 120);
+      const g = ctx.createLinearGradient(x, y0, x + 46, y0 + this.H * 0.82);
+      g.addColorStop(0, `rgba(210,248,255,${(0.16 * light).toFixed(3)})`);
       g.addColorStop(1, "rgba(210,248,255,0)");
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(x - 26 + sway, 0);
-      ctx.lineTo(x + 30 + sway, 0);
-      ctx.lineTo(x + 92 + sway, this.H * 0.82);
-      ctx.lineTo(x - 8 + sway, this.H * 0.82);
+      ctx.moveTo(x - 26 + sway, y0);
+      ctx.lineTo(x + 30 + sway, y0);
+      ctx.lineTo(x + 92 + sway, y0 + this.H * 0.82);
+      ctx.lineTo(x - 8 + sway, y0 + this.H * 0.82);
       ctx.closePath();
       ctx.fill();
+      if (scroll > 0) {
+        ctx.beginPath();
+        ctx.moveTo(x - 26 + sway, y0 + this.H + 120);
+        ctx.lineTo(x + 30 + sway, y0 + this.H + 120);
+        ctx.lineTo(x + 92 + sway, y0 + this.H * 1.82 + 120);
+        ctx.lineTo(x - 8 + sway, y0 + this.H * 1.82 + 120);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  /** 下沉速度线：一颗颗向上掠过的悬浮微粒，让下坠感肉眼可见。 */
+  drawDescentMotes() {
+    if (this.phase !== "dropping" || !this.descentMotes.length) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineCap = "round";
+    for (const mote of this.descentMotes) {
+      const a = clamp((mote.y + 40) / 90, 0, 1) * clamp((this.H + 60 - mote.y) / 90, 0, 1);
+      if (a <= 0) continue;
+      ctx.globalAlpha = a * 0.34;
+      ctx.strokeStyle = "rgba(198,236,255,0.85)";
+      ctx.lineWidth = mote.r;
+      ctx.beginPath();
+      ctx.moveTo(mote.x, mote.y);
+      ctx.lineTo(mote.x + mote.r * 0.3, mote.y - mote.len);
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -6753,24 +7873,10 @@ export class FishingGame {
 
     if (overlays && this.screen === "sea") this.drawAnglerReaction(frame);
 
-    // 上鱼出水动画是全局提醒：转视角时也要完整显示在背景之上，不进前景遮罩。
-    if (overlays && this.screen === "sea" && this.phase === "landing" && this.landing && this.hooked) {
-      const art = this.images[this.hooked.colorKey];
-      if (art) {
-        const l = this.landing;
-        const p = clamp(l.t / l.dur, 0, 1);
-        const fw = Math.min(120, this.hooked.displayWidth * 0.6);
-        const fh = fw * (art.height / art.width);
-        const bobX = clamp(this.hook?.x ?? W * 0.66, 20, W - 20);
-        const jumpY = surfaceY - Math.sin(Math.PI * p) * 96;
-        ctx.save();
-        ctx.translate(bobX, jumpY);
-        ctx.rotate(-0.35 + p * 0.7);
-        ctx.drawImage(art, -fw / 2, -fh / 2, fw, fh);
-        ctx.restore();
-        if (l.splashed) this.drawAboveSplash(bobX, surfaceY, l);
-      }
-    }
+    // 上鱼出水只在这里画【一条】鱼：鱼本体统一由 drawSea → drawHookedFish 绘制，
+    // 水花由 drawLanding 绘制。早期这里还画过一条 ctx.drawImage 的跳跃鱼，
+    // 与 drawHookedFish 叠在一起，出水时屏幕上就有两条鱼（玩家说的"2个"）。
+    // 这段遗留绘制已移除，切镜前后始终是同一条挂在钩上的鱼。
 
     // 拖动引导只在玩家还没环视过时出现；一旦拖过一次就永久收起，避免长期占画面。
     if (overlays && hint && !this.save.seenLookHint && Math.abs(this.lookX) < 0.12 && this.time < 14) {
@@ -6812,6 +7918,25 @@ export class FishingGame {
     const anchorX = W * 0.44;
     const by = this.waterTop() + 18 + Math.sin(this.time * 3) * 2;
     this.drawReactionBubble(r, anchorX, by, false);
+  }
+
+  /** 钩下沉时拖出的一串小气泡：跟着钩走，但各自会往上飘并消散。 */
+  drawDropTrail() {
+    const ctx = this.ctx;
+    ctx.save();
+    for (const b of this.dropTrail) {
+      const a = clamp(1 - b.age / b.life, 0, 1);
+      if (a <= 0) continue;
+      ctx.globalAlpha = a * 0.7;
+      ctx.strokeStyle = "rgba(226,250,255,0.92)";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   /** 表情气泡的通用绘制：水面与水下共用，anchorX/by 决定气泡水平位置与顶边 Y。 */
@@ -7078,20 +8203,6 @@ export class FishingGame {
       ctx.arc(x + Math.cos(a) * 17, y + Math.sin(a) * 6 - 4, 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.restore();
-  }
-
-  drawAboveSplash(x, y, l) {
-    const ctx = this.ctx;
-    const since = l.t - l.dur * 0.42;
-    const fade = clamp(1 - since / 0.72, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = fade;
-    ctx.strokeStyle = "#eafaff";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.ellipse(x, y, 18 + since * 90, (18 + since * 90) * 0.3, 0, 0, Math.PI * 2);
-    ctx.stroke();
     ctx.restore();
   }
 
@@ -7613,13 +8724,18 @@ export class FishingGame {
     this.ctx.restore();
   }
 
-  /** 切换水面/水下视角，状态存进存档。 */
-  setView(view, quiet = false) {
+  /**
+   * 切换水面/水下视角。quiet 只关提示；transient 表示玩法自动切镜，
+   * 不写进存档，玩家下次进关仍按自己的视角偏好开始。
+   */
+  setView(view, quiet = false, transient = false) {
     const next = view || (this.view === "under" ? "above" : "under");
     if (next === this.view) return;
     this.view = next;
-    this.save.waterView = next;
-    this.persist();
+    if (!transient) {
+      this.save.waterView = next;
+      this.persist();
+    }
     // 切到水下时立刻把鱼的屏幕坐标同步为世界投影（否则首帧还是水面的旧坐标，
     // 会看到鱼闪一下再跳）。巡游鱼才有投影，接近/咬钩中的鱼由各自逻辑接管。
     if (next === "under") {
@@ -7702,17 +8818,17 @@ export class FishingGame {
     const art = this.images[spec.art];
     const width = def.displayWidth * SCALE * 0.92;
     const height = art ? width * (art.height / art.width) : width;
-    // 钩尖：钩贴图左上对齐在 (hook - eye*size) 处。实测 J 形尖端在贴图 (0.03, 0.68)，
-    // 挂线环 eye=(0.7, 0.14)。钩尖 = 环位置 + 这两个点的像素差。
+    // 钩尖：钩贴图左上对齐在 (hook - eye*size) 处；锚点统一在 presentation.js，
+    // 换重型钩贴图时只改那里，鱼嘴/鱼线的咬合计算不变。
     const hookArt = this.images.hook;
     const hw = 34;
     const hh = hookArt ? hw * (hookArt.height / hookArt.width) : 48;
-    // 钩贴图固定「环在右上、尖端在左下」。鱼头朝左时把钩水平镜像，
-    // 环才会落在鱼嘴的前上方、尖端朝右下扎进嘴，而不是挂在鱼背上。
+    // 钩贴图固定「环在右上、尖端在左侧」。鱼头朝左时把钩水平镜像，
+    // 环才会落在鱼嘴的前上方、尖端朝右扎进嘴，而不是挂在鱼背上。
     const hookFlipped = headRight === false;
-    const tipDX = (0.03 - 0.7) * hw;
+    const tipDX = (HOOK_TIP.x - HOOK_EYE.x) * hw;
     const tipX = this.hook.x + (hookFlipped ? -tipDX : tipDX);
-    const tipY = this.hook.y + (0.68 - 0.14) * hh;
+    const tipY = this.hook.y + (HOOK_TIP.y - HOOK_EYE.y) * hh;
     const mouth = mouthAnchor(def.colorKey, def.faceRight);
     // 人形/头足类用自己贴图里真实的手/触手拎住钩尖，比用嘴叼更符合它们的身份。
     // 锚点已逐张量到真实手上，钩尖直接对准它，不再画贴图里不存在的手臂。
@@ -7740,8 +8856,10 @@ export class FishingGame {
     let target;
     if (isJellyGrab) target = { x: tipX, y: tipY };
     else if (grab) target = {
-      x: tipX + (flip ? -1 : 1) * hw * 0.67 + (flip ? 1 : -1) * width * grab.gap,
-      y: tipY - hh * 0.48,
+      // 先由钩尖回到挂线环（钩柄），再让手落在柄上：换钩贴图也不会把手甩偏。
+      x: tipX + (flip ? -1 : 1) * (HOOK_EYE.x - HOOK_TIP.x) * hw
+        + (flip ? 1 : -1) * width * grab.gap,
+      y: tipY + (HOOK_EYE.y - HOOK_TIP.y) * hh,
     };
     else target = { x: tipX, y: tipY };
     const center = biteCenter(anchor, width, height, flip, tilt, target);
@@ -7889,6 +9007,22 @@ export class FishingGame {
     ctx.restore();
   }
 
+  /**
+   * 出水悬挂时鱼要头朝上、身体竖直吊在钩上，而不是横着飘。
+   * 旋转中心取【鱼嘴/钩尖 pose.tipX/tipY】：嘴始终咬在钩尖上不脱开，只有身体绕嘴立起。
+   * 随上浮进度从横着(0)平滑立到竖直(±90°)，出水后完全竖直，不会瞬间翻面。
+   * 咬钩/收线阶段（水下挣扎）仍保持横着游动的姿态，只有 landing 才立。
+   */
+  hangAngle() {
+    if (this.phase !== "landing" || !this.hooked) return 0;
+    const headRight = this.hookedHeadRight ?? this.hookFacing ?? true;
+    // canvas y 轴向下：头朝右时绕嘴逆时针 90°(-π/2)才让头朝上；头朝左反之。
+    const target = headRight ? -Math.PI / 2 : Math.PI / 2;
+    const l = this.landing;
+    const p = l ? smoothstep(clamp(l.t / Math.max(0.1, l.riseDur), 0, 1)) : 1;
+    return target * p;
+  }
+
   drawHookedFish() {
     const def = this.hooked;
     if (!def || !this.hook) return;
@@ -7898,6 +9032,15 @@ export class FishingGame {
     const shake = struggling ? Math.sin(this.time * 34) * 3 : Math.sin(this.time * 18) * 1.2;
     const phase = this.time * (struggling ? 22 : 12);
     const hookedDir = this.hookedHeadRight === false ? -1 : 1;
+    const ctx = this.ctx;
+    const hang = this.hangAngle();
+    if (hang) {
+      // 绕钩尖（鱼嘴）整体旋转，鱼本体与专属特效一起立起，相对位置不变。
+      ctx.save();
+      ctx.translate(pose.tipX, pose.tipY);
+      ctx.rotate(hang);
+      ctx.translate(-pose.tipX, -pose.tipY);
+    }
     // 头后白光先画：潮汐海妖的光圈只在脑后，不会盖住咬钩时的脸和身体。
     this.drawMoodBacklight(def, pose.cx + shake, pose.cy, pose.width, { dir: hookedDir });
     this.drawBitePose(pose, pose.cx + shake, pose.cy, phase, struggling ? 12 : 6);
@@ -7908,7 +9051,6 @@ export class FishingGame {
       });
       // 咬钩瞬间：钩尖爆开一圈金环 + 从嘴边浮起的稀有度称号，强调「大物上钩」。
       if (this.phase === "bite") {
-        const ctx = this.ctx;
         const age = this.biteMax - this.biteT;
         const p = clamp(age / 0.9, 0, 1);
         const myth = def.tier === "myth";
@@ -7928,14 +9070,16 @@ export class FishingGame {
         ctx.restore();
       }
     }
+    if (hang) ctx.restore();
   }
 
-  /** 上鱼动画：鱼跃出水面 + 溅起的水花。 */
+  /**
+   * 上鱼动画的水花部分。鱼本体由 drawHookedFish 统一画：
+   * 水下随钩上浮、出水后挂在钩上，全程是同一条鱼，不会在切镜时替换成另一套姿态。
+   */
   drawLanding() {
     const ctx = this.ctx;
     const l = this.landing;
-    const art = this.hooked && this.images[this.hooked.colorKey];
-    const p = clamp(l.t / l.dur, 0, 1);
     const splashSkin = equippedSkin(this.save, "splash");
     const splashColor = splashSkin?.color || "#eafaff";
     const splashLight = splashSkin?.id === "classic" ? "#ffffff" : splashColor;
@@ -7982,56 +9126,6 @@ export class FishingGame {
     }
     ctx.restore();
 
-    // 跃出水面的生物：先淡入再淡出，出水时头朝上仰、尾部/鳍甩动。
-    // 与水下、咬钩统一用侧视贴图 + 各自的游动风格，避免出水又变回竖龟/盘龙。
-    if (art) {
-      const spec = swimSpec(this.hooked.colorKey);
-      const swimArt = this.images[spec.art] || art;
-      const width = this.hooked.displayWidth * (W / 750) * (p < 0.5 ? lerp(0.8, 1.18, p * 2) : 1.18);
-      const alpha = p < 0.12 ? p / 0.12 : p > 0.85 ? (1 - p) / 0.15 : 1;
-      ctx.save();
-      ctx.globalAlpha = clamp(alpha, 0, 1);
-      const facingRight = swimArtFacing(this.hooked);
-      const tilt = (-0.5 + Math.sin(p * Math.PI) * 0.9) * (facingRight ? 1 : -1);
-      if (spec.style === "turtle") {
-        this.drawTurtlePaddle(swimArt, l.x, l.fishY, width, !facingRight, this.time * 26, tilt);
-      } else if (spec.style === "dragon") {
-        this.drawDragonWave(swimArt, l.x, l.fishY, width, !facingRight, true, this.time * 26, 12, tilt);
-      } else if (spec.style === "marine") {
-        this.drawMarineSwim(swimArt, l.x, l.fishY, width, this.time * 20, !facingRight,
-          facingRight, clamp(width * 0.11 + 8, 12, 34), tilt);
-      } else if (spec.style === "ray") {
-        this.drawRayFlap(swimArt, l.x, l.fishY, width, this.time * 20, !facingRight, tilt);
-      } else if (spec.style === "soft") {
-        this.drawSoftWag(swimArt, l.x, l.fishY, width, tilt,
-          { phase: this.time * 26, amount: 10 }, !facingRight, facingRight);
-      } else if (spec.style === "cephalopod") {
-        this.drawCephalopodSwim(swimArt, l.x, l.fishY, width, this.time * 22, !facingRight, tilt, 1.3);
-      } else if (spec.style === "jelly") {
-        this.drawJelly(swimArt, l.x, l.fishY, width, this.time * 16, !facingRight);
-      } else if (spec.style === "queen") {
-        this.drawQueenSway(swimArt, l.x, l.fishY, width, this.time * 20, !facingRight, tilt);
-      } else if (spec.style === "tentacle") {
-        this.drawTentacleSwim(swimArt, l.x, l.fishY, width, this.time * 18, !facingRight, tilt);
-      } else if (spec.style === "crawl") {
-        this.drawCrawl(swimArt, l.x, l.fishY, width, this.time * 20, !facingRight, tilt);
-      } else if (spec.style === "seahorse") {
-        this.drawSeahorse(swimArt, l.x, l.fishY, width, this.time * 18, !facingRight, tilt);
-      } else {
-        this.drawFish(
-          swimArt, l.x, l.fishY, width, tilt,
-          { phase: this.time * 26, amount: spec.style === "drift" ? 4 : 13 },
-          !facingRight,
-          facingRight,
-        );
-      }
-      ctx.restore();
-      if (isHighTier(this.hooked.tier)) {
-        this.drawSignatureFx(this.hooked, l.x, l.fishY, width, {
-          dir: facingRight ? 1 : -1, intensity: 1.4, alpha: clamp(alpha, 0, 1),
-        });
-      }
-    }
   }
 
   /**
@@ -8082,6 +9176,13 @@ export class FishingGame {
     const ctx = this.ctx;
     const cellW = art.width / cols;
     const cellH = art.height / rows;
+    // 网格变形的接缝来自 canvas 的 clip 抗锯齿：相邻三角形各画一次，共享边上的
+    // 半透明像素会露出背景，放大后就是生物身上一格格的横竖条纹（像被切割）。
+    // 修法：每块 clip 顶点按【自身重心】向外扩固定 0.75px，让相邻三角形重叠约 1.5px，
+    // 边上的半透明缝被邻块盖住；源纹理采样范围同步加大到覆盖外扩量，不会露底色。
+    // 注意这里是固定像素而非按整图中心的比例外扩——后者外扩量随离中心距离增大，
+    // 超出 pad 的部分没纹理可画，反而露出深色网格线。puff 参数保留仅为兼容调用签名。
+    const seam = 0.75;
     const drawTri = (ax, ay, bx, by, sx2, sy2, p0, p1, p2) => {
       const vx = bx - ax;
       const vy = by - ay;
@@ -8098,12 +9199,17 @@ export class FishingGame {
       const c = (fx * vx - ex * wx) / det;
       const d = (fy * vx - ey * wx) / det;
       if (![a, b, c, d].every(Number.isFinite)) return;
-      const midX = (p0.x + p1.x + p2.x) / 3;
-      const midY = (p0.y + p1.y + p2.y) / 3;
-      const puffed = (p) => ({ x: p.x + (p.x - midX) * puff, y: p.y + (p.y - midY) * puff });
-      const q0 = puffed(p0);
-      const q1 = puffed(p1);
-      const q2 = puffed(p2);
+      const gx = (p0.x + p1.x + p2.x) / 3;
+      const gy = (p0.y + p1.y + p2.y) / 3;
+      const spread = (p) => {
+        const dx = p.x - gx;
+        const dy = p.y - gy;
+        const len = Math.hypot(dx, dy) || 1;
+        return { x: p.x + (dx / len) * seam, y: p.y + (dy / len) * seam };
+      };
+      const q0 = spread(p0);
+      const q1 = spread(p1);
+      const q2 = spread(p2);
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(q0.x, q0.y);
@@ -8112,7 +9218,8 @@ export class FishingGame {
       ctx.closePath();
       ctx.clip();
       ctx.transform(a, b, c, d, p0.x - a * ax - c * ay, p0.y - b * ax - d * ay);
-      const pad = 2;
+      // 源纹理 pad 多留几像素，确保 clip 外扩后的每一处都有纹理可画，不露底色。
+      const pad = 4;
       const srcX = Math.max(0, Math.min(ax, bx, sx2) - pad);
       const srcY = Math.max(0, Math.min(ay, by, sy2) - pad);
       const srcW = Math.min(art.width, Math.max(ax, bx, sx2) + pad) - srcX;
@@ -8518,8 +9625,11 @@ export class FishingGame {
       for (let i = 0; i <= cols; i += 1) {
         const u = i / cols;                       // 0=贴图左 → 1=贴图右
         const tail = headAtRight ? 1 - u : u;     // 0=头 → 1=尾
-        const amp = Math.pow(tail, 1.6) * maxAmp; // 头端 0，越到尾巴摆幅越大
-        const wave = Math.sin(phase - tail * 5);
+        // 东方龙的贴图本身就是盘绕的 S 形：整图再叠一条大幅正弦，会把龙头也拧成橡皮。
+        // 头端 35% 完全锁死，只有后半段随行波缓慢起伏；相位随尾部逐渐滞后，像躯干带动尾巴。
+        const body = clamp((tail - 0.35) / 0.65, 0, 1);
+        const amp = Math.pow(body, 1.35) * Math.min(maxAmp, width * 0.055);
+        const wave = Math.sin(phase * 0.62 - body * 3.4);
         // 上下缘随同相位弯曲但幅度略小，龙身保持体积、舒展成 S 形，不像切片错位。
         const edge = 1 - Math.abs(v - 0.5) * 0.32;
         row.push({ x: u * width, y: v * height + wave * amp * edge });
@@ -9019,12 +10129,13 @@ export class FishingGame {
   }
 
   /**
-   * 普通生物咬钩后钩尖已经扎进嘴里，再画外露的 J 形钩会穿帮。
-   * 只有传说/神话保留钩身外露，延续「大物上钩」的戏剧感。
+   * 咬钩后钩尖已扎进嘴里/被触手抓住，上拉途中不能再画外露的 J 形钩。
+   * 传说/神话曾刻意保留钩身外露，但它们多是抓钩生物（触须/腕足在身体下方），
+   * 锚点会把整枚钩垂到鱼体外下方，看着像「钩子漏出来了」。改为上拉途中
+   * 一律藏钩、鱼线连到嘴或触手；出水 landing 阶段才让钩压在鱼嘴前亮相。
    */
   hookHiddenByBite() {
-    return (this.phase === "bite" || this.phase === "tug")
-      && !!this.hooked && !isHighTier(this.hooked.tier);
+    return (this.phase === "bite" || this.phase === "tug") && !!this.hooked;
   }
 
   /** 藏钩时把鱼线延到生物嘴边；抓钩生物仍由手/触手拎着挂线环，线保持原终点。 */
@@ -9035,14 +10146,18 @@ export class FishingGame {
 
   drawLineAndHook() {
     const ctx = this.ctx;
-    const tip = this.rodTip();
+    // 水下没有船和竿：线从画面顶部的入水点垂下；水面仍连到手里的竿稍。
+    // 起点贴到顶栏下沿（safeTop+40）而不是 waterTop-22：后者离顶栏有 40px 空隙，
+    // 标题栏下方看着像"线断了半截"，水上部分的线应该一直连到画面顶部。
+    const tip = this.view === "under"
+      ? { x: this.hook.x, y: this.safeTop() + 40 }
+      : this.rodTip();
     const art = this.images.hook;
     const hideHook = this.hookHiddenByBite();
     const hw = 34;
     const hh = art ? hw * (art.height / art.width) : 48;
-    // 贴图里挂线环在图片右上（约 70% 宽、14% 高处），线必须连到它，不能连到图片中心。
-    const eyeX = 0.7;
-    const eyeY = 0.14;
+    const eyeX = HOOK_EYE.x;
+    const eyeY = HOOK_EYE.y;
     const eye = { x: this.hook.x, y: this.hook.y };
     const lineEnd = hideHook ? this.hiddenHookLineEnd(eye) : { x: eye.x, y: eye.y - 2 };
     const strain = rodStrain({
@@ -9068,9 +10183,10 @@ export class FishingGame {
     ctx.strokeStyle = lineSkin.color || "rgba(248, 253, 255, 0.95)";
     ctx.lineWidth = 1.5;
     strokeLine();
-    // 鱼竿皮肤：在竿稍画一小截彩色竿身，纯装饰。
+    // 鱼竿皮肤：只在水面竿稍画一小截彩色竿身。水下没有船和竿，
+    // 只有从入水点垂下的线与钩，不能把这截竿身留在画面顶部。
     const rodSkin = equippedSkin(this.save, "rod");
-    if (rodSkin && rodSkin.id !== "classic") {
+    if (this.view === "above" && rodSkin && rodSkin.id !== "classic") {
       ctx.strokeStyle = rodSkin.accent;
       ctx.lineWidth = 6;
       ctx.lineCap = "round";
@@ -9092,11 +10208,12 @@ export class FishingGame {
       if (art) ctx.drawImage(art, -hw * eyeX, -hh * eyeY, hw, hh);
       // 钩尖饵料：和生物共用同一个钩尖坐标，咬钩后才被叼走。
       if (!this.hooked) {
-        this.drawHookBait((0.03 - 0.7) * hw, (0.68 - 0.14) * hh);
+        this.drawHookBait((HOOK_TIP.x - HOOK_EYE.x) * hw, (HOOK_TIP.y - HOOK_EYE.y) * hh);
       }
       ctx.restore();
     }
-    // 浮漂特效：给钩子加一圈柔光。
+    // 浮漂特效：给钩子加一圈柔光。咬钩/收线时钩已藏起、线落到鱼嘴，
+    // 光环必须跟着【线真正终止的位置】走，否则会留在原钩眼处飘在鱼体外。
     const floatSkin = equippedSkin(this.save, "float");
     if (floatSkin && floatSkin.id !== "classic") {
       ctx.save();
@@ -9106,7 +10223,7 @@ export class FishingGame {
       ctx.strokeStyle = floatSkin.color;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(eye.x, eye.y, 11, 0, Math.PI * 2);
+      ctx.arc(lineEnd.x, lineEnd.y, 11, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -9729,6 +10846,7 @@ export class FishingGame {
     const busy = this.phase === "result";
     let label = "";
     if (this.phase === "intro") label = "抛竿中…";
+    else if (this.phase === "dropping") label = "钩下沉中…";
     else if (this.phase === "idle" || this.phase === "casting") label = "抛钩";
     else if (this.phase === "waiting") label = "重抛";
     else if (this.phase === "bite") label = "收线！";

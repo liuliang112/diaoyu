@@ -19,12 +19,15 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
  * slack  松手多久鱼会跑（秒）
  * unhook 过半后每秒的基础脱钩概率，越稀有越高
  */
+// slack 是松手后鱼跑掉的宽限：保留"短暂松开再按住不会跑鱼"的手感，
+// 但旧版 3.5~6 秒太长——松手后要干等近十秒（再叠加鱼钩装备加成）。
+// 收紧到 1.6~2.6 秒，松手就该有明确的紧张感。
 const TIER_PROFILES = {
-  小鱼: { rate: 27, dip: 4, every: 2.8, len: 0.5, slack: 6, unhook: 0.18 },
-  中型鱼: { rate: 21, dip: 6, every: 2.4, len: 0.6, slack: 5, unhook: 0.5 },
-  稀有鱼: { rate: 18, dip: 7, every: 2.0, len: 0.7, slack: 4.2, unhook: 0.95 },
-  传说: { rate: 15, dip: 8, every: 1.8, len: 0.75, slack: 3.8, unhook: 1.5 },
-  神话: { rate: 13, dip: 9, every: 1.65, len: 0.8, slack: 3.5, unhook: 1.8 },
+  小鱼: { rate: 27, dip: 4, every: 2.8, len: 0.5, slack: 2.6, unhook: 0.18 },
+  中型鱼: { rate: 21, dip: 6, every: 2.4, len: 0.6, slack: 2.3, unhook: 0.5 },
+  稀有鱼: { rate: 18, dip: 7, every: 2.0, len: 0.7, slack: 2.1, unhook: 0.95 },
+  传说: { rate: 15, dip: 8, every: 1.8, len: 0.75, slack: 1.9, unhook: 1.5 },
+  神话: { rate: 13, dip: 9, every: 1.65, len: 0.8, slack: 1.6, unhook: 1.8 },
 };
 
 /** 出水区起点：过半后随时可能上鱼或脱钩。 */
@@ -41,13 +44,34 @@ export function tugProfile(fish, levelId, effects = {}) {
   const rateFactor = Math.max(0.5, Number(effects.rateFactor) || 1);
   const dipFactor = clamp(Number(effects.dipFactor) || 1, 0.4, 1.2);
   const everyFactor = clamp(Number(effects.struggleFactor) || 1, 0.6, 1.6);
-  const slackBonus = clamp(Number(effects.slackBonus) || 0, 0, 4);
+  // rate 会被海域/装备进一步压低（深海、稀有鱼更慢）。dip 原本是固定百分比，
+  // 于是 rate 越低时"一次挣扎拽回的量"相对越大：幽暗海沟的神话鱼 dip≈11、
+  // 挣扎期 rate×0.16≈1.8，净增长被吃成负数，实测要 128 秒才到出水区。
+  // 把 dip 按 rate 相对小鱼基准(27)缩放，语义变成"拽回约几秒的进度"，
+  // 既能保持稀有鱼挣扎更猛的相对关系，又不会在低 rate 时把进度卡死。
+  const rawRate = base.rate * (1 - band * 0.03) * rateFactor;
+  // 不用完全线性（会让中型鱼/稀有鱼的 dip 缩到相等，破坏"越稀有越猛"），
+  // 用 0.55+0.45*(rate/27) 温和缩放：小鱼 1.0、神话约 0.77，递减关系保留。
+  const dipRateScale = 0.55 + 0.45 * clamp(rawRate / TIER_PROFILES["小鱼"].rate, 0.35, 1);
+  // 装备宽限也收紧：旧版最多 +4 秒，满级鱼钩能把小鱼拖到 10 秒才脱钩。
+  const slackBonus = clamp(Number(effects.slackBonus) || 0, 0, 1.2);
   const escapeResist = clamp(Number(effects.escapeResist) || 0, 0, 0.8);
   const catchBoost = clamp(Number(effects.catchBoost) || 0, 0, 1.2);
+  const every = base.every * (1 - band * 0.03) * everyFactor;
+  const struggleFactor = 0.3;
+  // 每个挣扎周期的进度净增长 = 非挣扎段上涨 + 挣扎段上涨 - dip。
+  // 稀有/神话在深海 rate 很低、dip 很高，净增会被压到接近 0（神话 band5 曾仅 1.05/周期，
+  // 到出水区要 67 秒），玩家感觉"拉了半天纹丝不动"。给 dip 一个上限：
+  // 保证净增 ≥ about 4.5/周期（约 12~15 秒能到出水区），同时仍保留"越稀有拽得越猛"。
+  const rawDip = base.dip * (1 + band * 0.05) * dipFactor * dipRateScale;
+  const struggleFrac = base.len / every;
+  const cycleGain = every * ((1 - struggleFrac) * rawRate + struggleFrac * rawRate * struggleFactor);
+  const dipCap = Math.max(0, cycleGain - 4.5);
+  const dip = Math.min(rawDip, dipCap);
   return {
-    rate: base.rate * (1 - band * 0.03) * rateFactor,
-    dip: base.dip * (1 + band * 0.05) * dipFactor,
-    every: base.every * (1 - band * 0.03) * everyFactor,
+    rate: rawRate,
+    dip,
+    every,
     len: base.len,
     slack: base.slack + slackBonus,
     // 过半后每秒的基础脱钩/上鱼概率，越深入海域越容易脱钩。
@@ -55,8 +79,24 @@ export function tugProfile(fish, levelId, effects = {}) {
     land: 0.9 * (1 + catchBoost),
     // 挣扎时更容易脱钩。
     struggleUnhook: 1.7,
-    struggleFactor: 0.16,
+    // 挣扎期进度上涨系数：0.16 太低，配合固定 dip 会让低 rate 鱼净增长为负、
+    // 卡在出水区前动弹不得。提到 0.3 后挣扎期仍有可观前进，手感依旧"拽得猛"，
+    // 但不再出现深海几十秒拉不上来的死局。
+    struggleFactor,
   };
+}
+
+/**
+ * 改 rate 后同步重算 dip 上限，保证每个挣扎周期的净增长仍 ≥ floor。
+ * 收线时 game.js 会为拉长行程压低 profile.rate；若不重算 dip，
+ * 原本合格的净增会再次被吃成接近 0，深海又要几十秒才到出水区。
+ */
+export function reclampDipForRate(profile, floor = 4.5) {
+  const sf = profile.struggleFactor ?? 0.3;
+  const frac = profile.len / profile.every;
+  const cycleGain = profile.every * ((1 - frac) * profile.rate + frac * profile.rate * sf);
+  profile.dip = Math.min(profile.dip, Math.max(0, cycleGain - floor));
+  return profile;
 }
 
 /**

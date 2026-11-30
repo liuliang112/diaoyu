@@ -45,8 +45,10 @@ test("大稀客 = 稀有 + 传说 + 神话，常驻鱼只留普通 + 高级", ()
 test("常驻鱼群只从普通/高级里抽，稀有大生物不会混进开局鱼群", () => {
   assert.ok(gameSrc.includes("fishForSea(this.levelDef.sea).filter(isCommunityFish)"),
     "communityFish 必须过滤掉大稀客");
-  assert.ok(gameSrc.includes("this.makeFish(false, { def: this.communityFish(this.communityUsed(list)) })"),
+  assert.ok(gameSrc.includes("this.communityFish(this.communityUsed(list))"),
     "spawnSchool 必须走常驻鱼池，并按同物种限额抽样");
+  assert.ok(gameSrc.includes("underwaterCommunityOpts"),
+    "水下补鱼也走常驻鱼池，且统一带水层视差坐标");
   for (const sea of ["shallow", "coral", "blue", "deep", "abyss", "glow"]) {
     const pool = fishForSea(sea).filter(isCommunityFish);
     assert.ok(pool.length > 0, `${sea} 应始终有常驻小鱼`);
@@ -55,8 +57,8 @@ test("常驻鱼群只从普通/高级里抽，稀有大生物不会混进开局�
 });
 
 test("咬钩品种仍由 pickFish 判定，稀有以上钓得到，概率契约不破", () => {
-  assert.ok(gameSrc.includes("const catchDef = pickFish(this.levelDef.id, speciesEffects(this.save, activeItems(this)))"),
-    "咬钩必须用 pickFish 独立判定品种");
+  assert.ok(gameSrc.includes("pickFish(this.levelDef.id, effects)"),
+    "咬钩必须用 pickFish 独立判定品种（沉到底后的重抽也走同一入口）");
   // 真实抽一次高稀有加成，确保 pickFish 仍可能产出稀客（未被生态层挡掉）。
   let sawBig = false;
   for (let i = 0; i < 4000; i += 1) {
@@ -145,8 +147,17 @@ test("捕食表演不写存档、不改金币，且到点自动清场", () => {
 });
 
 test("小鱼群离场不补位，避免水里越钓越挤", () => {
-  assert.ok(gameSrc.includes('const refill = leaving.filter((fish) => fish.role === "community" || fish.role === "visitor").length'),
-    "只有常驻鱼离场才补位");
+  // 分层常驻鱼（layerCompensated + role=community）出屏走 enterEdge/fillView 补位；
+  // 水下饵鱼群为了随视差穿屏也带 layerCompensated，但 role=shoal，离场绝不补位——
+  // 旧版只看 layerCompensated 把 12 条饵鱼补成 12 条常驻鱼，是"越钓越挤"的根因。
+  assert.ok(gameSrc.includes('fish.layerCompensated\n        && fish.role === "community"'),
+    "只有分层常驻鱼出屏才补位，带视差的小鱼群不算");
+  assert.ok(gameSrc.includes('const visitors = leaving.filter((fish) => fish.role === "visitor"'),
+    "只有限时访客离场才走 addSchool 补位");
+  assert.ok(!gameSrc.includes("const others = leaving.length - layered"),
+    "不能把整群饵鱼当常驻鱼一换一补位");
+  assert.ok(gameSrc.includes("for (let i = 0; i < others; i += 1) this.addSchool(1)"),
+    "只有 visitor 等常驻离场才走 addSchool 补位，避免越钓越挤");
 });
 
 // ── 以下为"生物太挤 / 看不到小鱼群和捕食"的回归测试 ──
@@ -216,7 +227,9 @@ test("大体型群游物种的编队间距放大，水母/乌贼不叠成一坨"
 });
 
 test("补鱼/切视角只补常驻小鱼，稀有大生物不会越钓越多", () => {
-  assert.ok(gameSrc.includes("this.fish[index] = this.makeFish(true, { def: this.communityFish(this.communityUsed()) })"));
+  assert.ok(gameSrc.includes("this.communityFish(this.communityUsed())")
+    && gameSrc.includes("underwaterCommunityOpts"),
+  "咬钩补位也走常驻鱼池；水下补位统一带水层视差坐标");
   assert.ok(gameSrc.includes("this.fish.push(this.makeFish(false, { def: this.communityFish(this.communityUsed()) }))"));
   assert.ok(!gameSrc.includes("while (this.fish.length < target) this.fish.push(this.makeFish(false));"));
   assert.ok(gameSrc.includes("const cap = this.communityTarget()"), "补鱼上限严格等于目标条数，不再 +3 放宽导致超限");
@@ -226,7 +239,9 @@ test("常驻密度与稀客频率下调，小鱼群/捕食仍常见", () => {
   assert.ok(ECOLOGY.visitorCooldown.rare[0] >= 20, "稀有访客冷却应明显拉长");
   assert.ok(ECOLOGY.shoalInterval[0] >= 8, "小鱼群间隔拉开，避免同屏堆好几波");
   assert.ok(ECOLOGY.shoalPredationChance >= 0.7, "多数小鱼群应引来捕食者");
-  assert.ok(gameSrc.includes("(LOOK_WORLD_W / W) * 0.48"), "水下常驻密度系数应下调");
+  // 水下不再按世界带放大成十来条：沿途每层 4 条，停稳的目标层补到 6 条。
+  assert.ok(gameSrc.includes("want = settled ? [6, 6, 6][layer] ?? 6 : [4, 4, 4][layer] ?? 4"),
+    "水下常驻密度按沿途/目标层分别配置");
   assert.ok(gameSrc.includes("this.legendCooldown = rand(20, 34)"), "首次登场留足间隔");
 });
 
@@ -294,26 +309,28 @@ test("同物种限额：蓝海常驻鱼不会刷成满屏水母", () => {
   const blue = fishForSea("blue").filter(isCommunityFish);
   const used = new Map();
   const count = {};
-  // 模拟一屏幕的常驻鱼（水下 11 条）：每条抽完都记数，和 game.js 的补鱼流程一致。
-  for (let i = 0; i < 11; i += 1) {
+  // 模拟一屏幕的常驻鱼：game.js 的 communityTarget() 会把数量压到本海域
+  // "物种限额总容量"以内，超过容量时抽样兜底才会重新放行，那不是真实场景。
+  const capacity = blue.reduce((sum, def) => sum + speciesLimit(def), 0);
+  for (let i = 0; i < capacity; i += 1) {
     let seed = i * 7919 + 17;
     const rng = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
     const def = pickCommunityDef(blue, rng, used, 2);
     count[def.id] = (count[def.id] || 0) + 1;
     used.set(def.id, (used.get(def.id) || 0) + 1);
   }
-  assert.ok((count.jellyfish || 0) <= 3, `水母最多 3 条，实际 ${JSON.stringify(count)}`);
+  assert.ok((count.jellyfish || 0) <= 2, `水母最多 2 条，实际 ${JSON.stringify(count)}`);
   assert.ok(Object.keys(count).length >= 3, `常驻鱼应覆盖至少 3 个物种，实际 ${JSON.stringify(count)}`);
   assert.ok(gameSrc.includes("this.communityUsed(list)"), "开局撒鱼要带同物种计数");
 });
 
-test("物种限额：独居头足类和中大型一次只出一条，小体型可成小群", () => {
+test("物种限额：独居头足类和中大型一次只出一条，小体型最多两条", () => {
   assert.equal(speciesLimit({ id: "octopus", bodySize: "medium" }), 1, "章鱼独居，最多一条");
   assert.equal(speciesLimit({ id: "squid", bodySize: "medium" }), 1, "乌贼独居，最多一条");
   assert.equal(speciesLimit({ id: "dumbo", bodySize: "small" }), 1, "小飞象章鱼也是独居");
   assert.equal(speciesLimit({ id: "grouper", bodySize: "medium" }), 1, "中大型一次一条");
-  assert.equal(speciesLimit({ id: "jellyfish", bodySize: "small" }), 3, "小体型水母可到三条");
-  assert.equal(speciesLimit({ id: "lanternfish", bodySize: "mini" }), 3, "迷你鱼可成小群");
+  assert.equal(speciesLimit({ id: "jellyfish", bodySize: "small" }), 2, "小体型水母最多两条，避免同屏三条一模一样");
+  assert.equal(speciesLimit({ id: "lanternfish", bodySize: "mini" }), 2, "迷你鱼两条封顶，成群交给饵鱼");
 
   // 独居物种即便权重再高、循环很多次，也不会超过一条。
   const deep = fishForSea("deep").filter(isCommunityFish);

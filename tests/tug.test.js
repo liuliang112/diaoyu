@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { FISH, levelBand } from "../src/config.js";
-import { CRITICAL_AT, createTug, stepTug, tugProfile } from "../src/tug.js";
+import { CRITICAL_AT, createTug, reclampDipForRate, stepTug, tugProfile } from "../src/tug.js";
 import { gearEffects } from "../src/progression.js";
 
 const fish = (tierName) => ({ tierName });
@@ -128,6 +128,34 @@ test("一直松手会跑鱼，但短暂松开再按住不会", () => {
   assert.equal(tug.result, "slack");
 });
 
+test("松手宽限收紧：空钩数秒内跑鱼，满级鱼钩也不会拖到十秒", () => {
+  const small = tugProfile(fish("小鱼"), 1);
+  const myth = tugProfile(fish("神话"), 1);
+  assert.ok(small.slack >= 2 && small.slack <= 3,
+    `小鱼松手宽限应收紧到 2~3 秒，实际 ${small.slack}`);
+  assert.ok(myth.slack >= 1.4 && myth.slack < small.slack,
+    `越稀有宽限越短，神话 ${myth.slack} 应小于小鱼 ${small.slack}`);
+  // 旧版满级鱼钩能加 4 秒，把小鱼拖到 10 秒才脱钩；加成现在被 clamp 到 1.2 秒。
+  const maxHook = gearEffects({ gear: { hook: 10 } });
+  const geared = tugProfile(fish("小鱼"), 1, maxHook);
+  assert.ok(geared.slack <= 4, `满级鱼钩下小鱼不该超过 4 秒，实际 ${geared.slack}`);
+  assert.ok(geared.slack < 10, "旧版拖到十秒的问题已消除");
+});
+
+test("即使塞进超量 slackBonus 也会被 clamp，一直松手仍快速跑鱼", () => {
+  const profile = tugProfile(fish("小鱼"), 1, { slackBonus: 99 });
+  assert.ok(profile.slack <= 3.8, `超量加成应被限制，实际 slack=${profile.slack}`);
+  const tug = createTug(profile, neverResolve);
+  for (let i = 0; i < 60; i += 1) stepTug(tug, 0.016, true);
+  let t = 0;
+  while (!tug.result && t < 6) {
+    stepTug(tug, 0.016, false);
+    t += 0.016;
+  }
+  assert.equal(tug.result, "slack");
+  assert.ok(t <= 4.2, `超量加成下也应在 ~3.8 秒内跑鱼，实际 ${t.toFixed(2)}`);
+});
+
 test("提示文案随状态变化：起手、出水区、脱钩", () => {
   const tug = createTug(tugProfile(byId("blue"), 1), neverResolve);
   assert.match(stepTug(tug, 0.016, false).hint, /按住收线/);
@@ -156,4 +184,65 @@ test("神话鱼比传说更难收线：更慢、更易脱钩，且装备能缓�
   assert.ok(myth.rate < legend.rate && myth.unhook > legend.unhook, "神话更慢更易脱钩");
   const withGear = tugProfile(fish("神话"), 1, { rateFactor: 1.2, escapeResist: 0.4 });
   assert.ok(withGear.rate > myth.rate && withGear.unhook < myth.unhook, "装备加成对神话同样生效");
+});
+
+// ===== 深海收线不再死局：挣扎净增长必须为正，到出水区有上限 =====
+test("全海域全稀有度收线到出水区不超 20 秒：挣扎扣减不会卡死进度", () => {
+  // 回归：旧版固定 dip 不随 rate 缩放，幽暗海沟神话 rate≈11、dip≈11、
+  // 挣扎期 rate×0.16≈1.8，净增长被吃成负数，实测 128 秒才到出水区。
+  const tiers = ["小鱼", "中型鱼", "稀有鱼", "传说", "神话"];
+  for (const level of [1, 5, 30, 70, 92, 100]) {
+    for (const tier of tiers) {
+      const p = tugProfile(fish(tier), level, {});
+      const frac = p.len / p.every;
+      const gain = p.every * ((1 - frac) * p.rate + frac * p.rate * p.struggleFactor);
+      const net = gain - p.dip;
+      assert.ok(net >= 4.4,
+        `L${level} ${tier} 每挣扎周期净增 ${net.toFixed(2)} 应≥4.4，否则到出水区要几十秒`);
+      // 一直按住、出水区不随机结算，到 50% 的实测秒数应 < 20s。
+      const tug = createTug(p, neverResolve);
+      let sec = 0;
+      for (let i = 0; i < 2000 && tug.progress < CRITICAL_AT && !tug.result; i += 1) {
+        sec += 0.016;
+        stepTug(tug, 0.016, true);
+      }
+      assert.ok(tug.progress >= CRITICAL_AT,
+        `L${level} ${tier} 应能推进到出水区`);
+      assert.ok(sec < 20,
+        `L${level} ${tier} 到出水区耗时 ${sec.toFixed(1)}s 不应超 20s（旧版神话曾 128s）`);
+    }
+  }
+});
+
+test("dip 随稀有度递增关系在按 rate 缩放后依然保持", () => {
+  // 浅/中海域五档严格递增；深海最高档神话因 rate 极低，dip 会被净增下限钳制，
+  // 但其"难钓"由更慢的 rate 和更高的脱钩率体现，不再靠无限加大的 dip。
+  for (const level of [1, 30]) {
+    const dips = ["小鱼", "中型鱼", "稀有鱼", "传说", "神话"]
+      .map((tier) => tugProfile(fish(tier), level, {}).dip);
+    for (let i = 1; i < dips.length; i += 1) {
+      assert.ok(dips[i] > dips[i - 1],
+        `L${level} 越稀有 dip 应越大：${dips.map((d) => d.toFixed(1)).join("/")}`);
+    }
+  }
+  // 深海（L92）：小鱼→传说仍严格递增；神话 dip 被钳制但必须为正且仍明显拽手。
+  const deepDips = ["小鱼", "中型鱼", "稀有鱼", "传说"]
+    .map((tier) => tugProfile(fish(tier), 92, {}).dip);
+  for (let i = 1; i < deepDips.length; i += 1) {
+    assert.ok(deepDips[i] > deepDips[i - 1], `L92 小鱼→传说 dip 应递增`);
+  }
+  const mythDip = tugProfile(fish("神话"), 92, {}).dip;
+  assert.ok(mythDip > 3 && mythDip < deepDips[3],
+    `L92 神话 dip 被净增下限钳制但仍可观，实际 ${mythDip.toFixed(2)}`);
+});
+
+test("rate 被收线行程压低后重算 dip，净增长不再被吃成负数", () => {
+  const p = tugProfile(fish("传说"), 92, {});
+  // 模拟 game.js 为拉长收线把 rate 压到 60%。
+  p.rate *= 0.6;
+  const before = p.every * ((1 - p.len / p.every) * p.rate + (p.len / p.every) * p.rate * p.struggleFactor) - p.dip;
+  reclampDipForRate(p);
+  const after = p.every * ((1 - p.len / p.every) * p.rate + (p.len / p.every) * p.rate * p.struggleFactor) - p.dip;
+  assert.ok(after >= 4.4,
+    `压低 rate 后重算 dip，净增应恢复≥4.4，实际 ${after.toFixed(2)}（重算前 ${before.toFixed(2)}）`);
 });

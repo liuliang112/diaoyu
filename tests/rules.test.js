@@ -97,16 +97,18 @@ test("补充了鲨鱼、鲸鱼等典型生物，且信息有学科依据", () =>
   assert.equal(FISH.find((f) => f.id === "orca").sea, "deep");
 });
 
-test("神话/传说分级：每个海域一只神话顶点，传说次一级", () => {
+test("神话/传说分级：每个海域都有神话顶点，传说次一级", () => {
   const myths = FISH.filter((f) => f.tier === "myth");
   const legends = FISH.filter((f) => f.tier === "legend");
-  assert.deepEqual(myths.map((f) => f.id), [
-    "dragongreen", "coralqueen", "kraken", "leviathan", "dragoncandle", "dragonwhale",
-  ]);
-  assert.deepEqual(myths.map((f) => f.sea), ["shallow", "coral", "blue", "deep", "abyss", "glow"]);
-  assert.deepEqual(legends.map((f) => f.id), [
-    "oarfish", "mermaid", "coralfairy", "tidewraith", "abyssdemon", "dragonstar",
-  ]);
+  assert.deepEqual([...new Set(myths.map((f) => f.sea))].sort(), ["abyss", "blue", "coral", "deep", "glow", "shallow"]);
+  assert.deepEqual([...new Set(legends.map((f) => f.sea))].sort(), ["abyss", "blue", "coral", "deep", "glow", "shallow"]);
+  for (const id of ["dragongreen", "coralqueen", "kraken", "leviathan", "dragoncandle", "dragonwhale",
+    "coralkirin", "tridentwhale", "duskserpent", "midnightwhale", "echowhale"]) {
+    assert.ok(myths.some((f) => f.id === id), `${id} 应为神话`);
+  }
+  for (const id of ["oarfish", "mermaid", "coralfairy", "tidewraith", "abyssdemon", "dragonstar", "sunfins", "starchart"]) {
+    assert.ok(legends.some((f) => f.id === id), `${id} 应为传说`);
+  }
   for (const f of [...myths, ...legends]) {
     assert.ok(f.tierName === (f.tier === "myth" ? "神话" : "传说"));
     assert.ok(/神话|传说/.test(f.desc), `${f.id} 应说明这是神话生物而非真实物种`);

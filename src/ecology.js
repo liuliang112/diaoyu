@@ -52,13 +52,18 @@ export function communityWeight(def) {
  * used 是"已出场次数"映射；达到 limit 的物种本轮直接排除，避免同一种鱼刷满屏。
  * 全部到上限时退回当前出场最少的那档继续均衡，而不是随机堆叠回水母。
  */
-/** 同屏限额：独居猎手/中大型一次一条，小体型群游鱼可到三条。 */
+/**
+ * 同屏限额：独居猎手/中大型一次一条，小体型最多两条。
+ * 旧版小体型给到 3 条，在一个屏幕里三条一模一样的鱼并排游非常显眼
+ * （截图里 3 条白鱼、3 条灰鱼就是这么来的）。真正的"成群"交给图鉴外的
+ * 40px 饵鱼群去演，图鉴小鱼最多两条，画面才显得多样。
+ */
 export function speciesLimit(def) {
   if (!def) return 0;
   if (SOLITARY_IDS.has(def.id)) return 1;            // 章鱼/乌贼/吸血乌贼：独居
   if (def.bodySize === "medium" || def.bodySize === "large") return 1;
   if (def.bodySize === "giant" || def.bodySize === "immense" || def.bodySize === "colossal") return 1;
-  return 3;                                           // mini/small：可成小群
+  return 2;                                           // mini/small：两条封顶，群游交给饵鱼
 }
 
 export function pickCommunityDef(pool, rng = Math.random, used = null, limit = 2) {

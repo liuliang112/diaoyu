@@ -21,7 +21,7 @@ function drawBoot(text) {
   ctx.textAlign = "center";
   ctx.fillStyle = "#ffe7ad";
   ctx.font = `bold ${Math.round(w * 0.05)}px sans-serif`;
-  ctx.fillText("欢乐海钓", w / 2, h / 2 - w * 0.04);
+  ctx.fillText("海钓小乐园", w / 2, h / 2 - w * 0.04);
   ctx.fillStyle = "#9bc6dd";
   ctx.font = `${Math.round(w * 0.032)}px sans-serif`;
   ctx.fillText(text, w / 2, h / 2 + w * 0.06);
@@ -69,7 +69,7 @@ wx.onWindowResize?.(() => game?.resize());
 // 会覆盖这里的内容；两者不冲突。
 try {
   wx.onShareAppMessage?.(() => ({
-    title: "我在《欢乐海钓》钓到了大鱼，来陪我一起钓鱼吧～",
+    title: "我在《海钓小乐园》钓到了大鱼，来陪我一起钓鱼吧～",
     query: "from=menu",
   }));
 } catch {

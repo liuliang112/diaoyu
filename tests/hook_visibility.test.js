@@ -4,14 +4,15 @@ import { FishingGame } from "../src/game.js";
 
 const noop = () => {};
 
-/** 记录钩贴图绘制次数与鱼线终点，验证「藏钩但线不悬空」。 */
+/** 记录钩贴图绘制次数、鱼线终点与浮漂光环中心，验证「藏钩但线不悬空、光圈不飘走」。 */
 function recordingCtx() {
-  const calls = { hookImages: 0, lineEnds: [] };
+  const calls = { hookImages: 0, lineEnds: [], haloCenters: [] };
   const ctx = new Proxy({}, {
     get(target, key) {
       if (key in target) return target[key];
       if (key === "drawImage") return () => { calls.hookImages += 1; };
       if (key === "quadraticCurveTo") return (_cx, _cy, x, y) => { calls.lineEnds.push({ x, y }); };
+      if (key === "arc") return (x, y, r) => { if (r === 11) calls.haloCenters.push({ x, y }); };
       return noop;
     },
     set(target, key, value) { target[key] = value; return true; },
@@ -19,12 +20,12 @@ function recordingCtx() {
   return { ctx, calls };
 }
 
-function drawHook({ tier = null, phase = "bite", grab = null } = {}) {
+function drawHook({ tier = null, phase = "bite", grab = null, floatId = null } = {}) {
   const game = Object.create(FishingGame.prototype);
   const { ctx, calls } = recordingCtx();
   game.ctx = ctx;
   game.images = { hook: { width: 68, height: 96 } };
-  game.save = {};
+  game.save = floatId ? { skins: { equipped: { float: floatId } } } : {};
   game.phase = phase;
   game.time = 1.2;
   game.hook = { x: 300, y: 260, angle: 0 };
@@ -34,12 +35,16 @@ function drawHook({ tier = null, phase = "bite", grab = null } = {}) {
   game.hookPose = () => ({ tipX: 250, tipY: 320, grab });
   game.rodTip = () => ({ x: 120, y: 80 });
   game.drawHookBait = noop;
+  game.view = "under";
+  game.waterTop = () => 60;
   game.drawLineAndHook();
   return calls;
 }
 
-test("普通/中型/稀有咬钩藏钩，传说/神话保留外露钩", () => {
-  for (const tier of ["small", "mid", "rare"]) {
+test("所有稀有度咬钩上拉时都藏钩，出水后钩才亮相", () => {
+  // 传说/神话的抓钩生物若保留外露钩，钩身会垂到鱼体外下方，像「钩子漏出来」。
+  // 上拉途中一律藏钩；出水 landing 不藏，钩压在鱼嘴前亮相。
+  for (const tier of ["small", "mid", "rare", "legend", "myth"]) {
     for (const phase of ["bite", "tug"]) {
       const game = Object.create(FishingGame.prototype);
       game.phase = phase;
@@ -47,16 +52,10 @@ test("普通/中型/稀有咬钩藏钩，传说/神话保留外露钩", () => {
       assert.equal(game.hookHiddenByBite(), true, `${tier} 在 ${phase} 阶段藏钩`);
     }
   }
-  for (const tier of ["legend", "myth"]) {
-    const game = Object.create(FishingGame.prototype);
-    game.phase = "tug";
-    game.hooked = { tier };
-    assert.equal(game.hookHiddenByBite(), false, `${tier} 保留外露钩`);
-  }
   for (const phase of ["idle", "casting", "waiting", "landing"]) {
     const game = Object.create(FishingGame.prototype);
     game.phase = phase;
-    game.hooked = { tier: "small" };
+    game.hooked = { tier: "myth" };
     assert.equal(game.hookHiddenByBite(), false, `${phase} 不触发藏钩`);
   }
 });
@@ -70,10 +69,10 @@ test("藏钩后鱼线落到鱼嘴，钩贴图不再绘制", () => {
   }
 });
 
-test("传说/神话与空钩正常显示，线仍落在挂线环", () => {
+test("出水阶段与空钩正常显示，线仍落在挂线环", () => {
   for (const tier of ["legend", "myth"]) {
-    const calls = drawHook({ tier });
-    assert.equal(calls.hookImages, 1, `${tier} 仍画钩`);
+    const calls = drawHook({ tier, phase: "landing" });
+    assert.equal(calls.hookImages, 1, `${tier} 出水阶段仍画钩`);
     for (const end of calls.lineEnds) {
       assert.deepEqual(end, { x: 300, y: 258 }, "高档位保持原有线终点");
     }
@@ -90,5 +89,72 @@ test("抓钩生物藏钩后线留在手握的钩柄处，不甩到身体外", ()
   assert.equal(calls.hookImages, 0);
   for (const end of calls.lineEnds) {
     assert.deepEqual(end, { x: 300, y: 258 }, "手/触手握住钩柄，线终点保持原位");
+  }
+});
+
+test("咬钩藏钩后浮漂光圈跟着线落到鱼嘴，不飘在原钩眼处", () => {
+  // 荧光绿浮漂的光环此前画在 this.hook.x/y（原始钩眼），藏钩后线已落到鱼嘴 tipX/tipY，
+  // 光圈就留在鱼体外右上角像"跑到外面"。必须跟线终点同点。
+  const bite = drawHook({ tier: "small", floatId: "glow" });
+  assert.ok(bite.haloCenters.length >= 1, "荧光绿浮漂画出了光环");
+  for (const c of bite.haloCenters) {
+    assert.deepEqual(c, { x: 250, y: 320 }, "光环落在鱼嘴，与线终点一致");
+  }
+  // 抓钩生物线终点仍在钩柄，光环也应跟随，不能留在别处。
+  const grab = drawHook({ tier: "small", grab: { x: 0.5, y: 0.6 }, floatId: "glow" });
+  for (const c of grab.haloCenters) {
+    assert.deepEqual(c, { x: 300, y: 258 }, "抓钩生物光环落在手握钩柄处");
+  }
+  // 空钩未藏钩时，光环随钩眼（线终点 y-2），保持原样。
+  const waiting = drawHook({ tier: null, phase: "waiting", floatId: "glow" });
+  for (const c of waiting.haloCenters) {
+    assert.deepEqual(c, { x: 300, y: 258 }, "空钩阶段光环仍在钩眼");
+  }
+});
+
+test("咬钩/收线阶段鱼仍横着挣扎，只有出水 landing 才立起", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.hooked = { tier: "small" };
+  game.hookedHeadRight = true;
+  game.hookFacing = true;
+  game.landing = { t: 0.5, riseDur: 1.0 };
+  for (const phase of ["bite", "tug", "idle", "casting"]) {
+    game.phase = phase;
+    assert.equal(game.hangAngle(), 0, `${phase} 阶段不旋转，鱼保持横着游动`);
+  }
+  game.phase = "landing";
+  assert.ok(Math.abs(game.hangAngle()) > 0.01, "landing 阶段开始立起");
+});
+
+test("出水鱼头朝上竖直、嘴咬钩：旋转角随上浮平滑到 ±90°，方向随头朝向", () => {
+  const game = Object.create(FishingGame.prototype);
+  game.hooked = { tier: "small" };
+  game.phase = "landing";
+  game.landing = { t: 0, riseDur: 1.0 };
+  game.hookFacing = true;
+  const halfPi = Math.PI / 2;
+
+  // 头朝右：绕鱼嘴逆时针 90°（canvas y 向下时 -π/2 让头转到上方）。
+  game.hookedHeadRight = true;
+  assert.ok(Math.abs(game.hangAngle()) < 1e-6, "出水起点还没转，鱼仍横着");
+  game.landing.t = 0.5;
+  const mid = game.hangAngle();
+  assert.ok(mid < 0 && Math.abs(mid) < halfPi, "上浮途中平滑立起，介于 0 与 -90°");
+  game.landing.t = 1.0;
+  assert.ok(Math.abs(game.hangAngle() + halfPi) < 1e-6, "出水完成时头朝上竖直 -90°");
+
+  // 头朝左：方向相反，同样立到 +90°。
+  game.hookedHeadRight = false;
+  game.landing.t = 1.0;
+  assert.ok(Math.abs(game.hangAngle() - halfPi) < 1e-6, "头朝左时立到 +90°");
+
+  // 旋转应绕钩尖（鱼嘴）进行：过渡连续、无跳变。
+  game.hookedHeadRight = true;
+  let prev = 0;
+  for (let t = 0; t <= 1.0001; t += 0.05) {
+    game.landing.t = t;
+    const a = game.hangAngle();
+    assert.ok(Math.abs(a - prev) < halfPi * 0.25, "相邻帧角度无突变");
+    prev = a;
   }
 });

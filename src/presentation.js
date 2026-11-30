@@ -5,6 +5,14 @@
 
 export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
+/**
+ * 重型钩贴图的归一化锚点（按 public/res/textures/item/hook.png 实测）：
+ * 线挂在右上角的挂线环，鱼咬在左侧的钩尖。鱼嘴/线终点都由这两个点推导，
+ * 换贴图时只改这里，不需要改 hookPose 之外的咬合逻辑。
+ */
+export const HOOK_EYE = { x: 0.804, y: 0.141 };
+export const HOOK_TIP = { x: 0.272, y: 0.437 };
+
 /** 背景里人物双手、脸、地平线、落日的归一化位置（按 bg_sunset.jpg 实测）。 */
 export const SUNSET_ANCHOR = {
   hand: { x: 282 / 900, y: 948 / 1133 },
@@ -64,7 +72,7 @@ export function panoramaFrame(lookX, lookY, imageW, imageH, viewW, viewH, zoom =
  * 让拖动能真正"转一圈"看到全部风景，而不是被 slackX 限制在窄幅平移里。
  * 纵向始终 cover 居中，不做球面卷曲——AI 插画不是球面纹理，卷曲会让倒影倒挂。
  */
-export function panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom = 1.06, phase = 0) {
+export function panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom = 1.06, phase = 0, depth = 0) {
   const scale = Math.max(viewW / imageW, viewH / imageH) * zoom;
   const dw = imageW * scale;
   const dh = imageH * scale;
@@ -75,8 +83,11 @@ export function panoramaScroll(lookX, imageW, imageH, viewW, viewH, zoom = 1.06,
   // 视角的 ox 超过一个周期，三份平铺整体右移，屏幕左侧露出兜底渐变（一条硬边）。
   const rawOx = -(lookX + 1 + phase) * 0.5 * period;
   const ox = ((rawOx % period) + period) % period;
-  const oy = (viewH - dh) / 2;
-  return { scale, dw, dh, ox, oy, period, degree: Math.round(((lookX + 1) * 0.5) * 360) };
+  // 垂直方向不再固定居中：depth=0 看画面顶部（浅层），depth=1 看底部（海床）。
+  // 配合调用方放大的 zoom，下潜时整幅背景会真的往上滚，而不是只挪几条粒子。
+  const slackY = Math.max(0, dh - viewH);
+  const oy = -slackY * clamp(depth, 0, 1);
+  return { scale, dw, dh, ox, oy, period, slackY, degree: Math.round(((lookX + 1) * 0.5) * 360) };
 }
 
 /**
@@ -605,6 +616,13 @@ export function isDragon(colorKey = "") {
  */
 const MARINE_SWIMMERS = new Set([
   "shark", "whaleshark", "dolphin", "tuna", "humpback", "orca", "frilled", "oarfish", "dragonwhale",
+  // AI 新绘的水平侧视巨鲸：贴图本身头右尾左、尾柄水平，直接做尾鳍行波。
+  "tridentwhale", "midnightwhale", "echowhale",
+]);
+// AI 新绘生物一律头右尾左：纳入方向性集合，巡游方向跟随贴图头部，不会倒着游。
+const HEAD_RIGHT_NEW = new Set([
+  "sandlance", "coralgoby", "bluebill", "barreleye", "blackswallower", "hadalgoby",
+  "coralkirin", "duskserpent", "sunfins", "starchart",
 ]);
 export function isMarineSwimmer(colorKey = "") {
   return MARINE_SWIMMERS.has(colorKey.replace(/^cre_/, ""));
@@ -627,7 +645,7 @@ export function isRaySwimmer(colorKey = "") {
 export function isDirectionalSwimmer(colorKey = "") {
   const key = colorKey.replace(/^cre_/, "");
   return isMarineSwimmer(key) || isRaySwimmer(key) || isDragon(key)
-    || isSidewaysCreature(key) || isSoftWagLegend(key)
+    || isSidewaysCreature(key) || isSoftWagLegend(key) || HEAD_RIGHT_NEW.has(key)
     || ["seahorse", "frilled", "oarfish", "gulper", "blackdragon", "anglerfish", "deepangler"].includes(key);
 }
 

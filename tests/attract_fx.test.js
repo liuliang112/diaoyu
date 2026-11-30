@@ -54,17 +54,20 @@ test("倒计时到零或鱼钩离水后不再闪：状态与底部读秒一致",
   assert.equal(noHook.calls.glows, 0, "鱼出水、钩不在水里时不画");
 });
 
-test("咬钩后光效改画在鱼和钩之上，大鱼贴钩也不会把闪光盖住", () => {
+test("诱鱼光效始终画在鱼和钩之下，不再糊住咬钩生物", () => {
   const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
   const sea = src.slice(src.indexOf("  drawSea() {"), src.indexOf("  drawToast()"));
-  const behind = sea.indexOf('const attractBehindFish = this.phase === "waiting"');
-  const fishAt = sea.indexOf("this.drawSwimmer(fish)");
-  const hookAt = sea.indexOf("this.drawLineAndHook()");
-  const hookedAt = sea.indexOf("this.drawHookedFish()");
-  const firstFx = sea.indexOf("this.drawAttractFx()");
-  const secondFx = sea.indexOf("this.drawAttractFx()", firstFx + 1);
-  assert.ok(behind > 0 && behind < fishAt, "等待期先画粉末，鱼游过粉末");
-  assert.ok(secondFx > hookedAt && secondFx > hookAt, "咬钩期最后画粉末，浮在钩与鱼之上");
-  assert.ok(!/drawAttractFx[\s\S]{0,120}phase !==/.test(src.slice(src.indexOf("  drawAttractFx() {"), src.indexOf("  /** 声呐"))),
-    "光效不再受阶段白名单限制，只看读秒与鱼钩");
+  const under = sea.slice(sea.indexOf("this.drawUnderwaterPanorama()"), sea.indexOf("this.drawUnderwaterReaction()"));
+  const behind = under.indexOf("const attractBehindFish = true");
+  const fishAt = under.indexOf("this.drawSwimmer(fish)");
+  const hookAt = under.indexOf("this.drawLineAndHook()");
+  const hookedAt = under.indexOf("this.drawHookedFish()");
+  const fxAt = under.indexOf("this.drawAttractFx()");
+  const fxCount = (sea.match(/this\.drawAttractFx\(\)/g) || []).length;
+  assert.ok(behind > 0 && behind < fishAt, "光效统一画在鱼群之前");
+  assert.equal(fxCount, 1, "只保留一处绘制，不再有压在鱼之上的第二层");
+  assert.ok(fxAt > 0 && fxAt < hookedAt, "光效早于咬钩生物");
+  assert.ok(fxAt < hookAt, "光效早于鱼钩");
+  assert.ok(src.includes("this.attractT = Math.min(this.attractT, 0.32)"),
+    "咬钩瞬间诱鱼粉快速收尾");
 });

@@ -54,7 +54,7 @@ if (INJECT) {
   const res = await evaluate(INJECT);
   const val = res.result?.result?.value;
   if (val !== undefined) console.log("inject:", val);
-  await sleep(1200);
+  await sleep(Number(process.env.SHOT_WAIT || 1200));
 }
 const shot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
 writeFileSync(OUT, Buffer.from(shot.result.data, "base64"));
