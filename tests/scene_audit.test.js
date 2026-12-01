@@ -595,26 +595,40 @@ test("水母高光不画伞缘描边弧线：发光靠柔白径向斑，不出�
   assert.ok(src.includes("顶部一片柔白镜面反光"), "保留贴合伞盖的柔和径向高光");
 });
 
-test("头足类咬钩锁死腕足：卷曲处不随相位漂移，钩柄始终贴触手", () => {
+test("头足类咬钩只锁贴钩腕足：钩柄那条不漂移，其余腕足仍在摆动", () => {
+  // 用户反馈：章鱼咬钩时整只像冻住、触手没有真正在动。旧版把整条腕足位移归零，
+  // 只为保证卷曲处贴钩柄。新版只锁 grabX 附近那条抓钩腕足，其余腕足照常摆动。
   const art = { width: 624, height: 934 };
   const game = Object.create(FishingGame.prototype);
   game.ctx = stubCtx;
   const meshes = [];
   game.drawMeshTriangles = (a, points) => meshes.push(points);
+  const grabX = 0.56; // 章鱼 grab 锚点横坐标
   for (const phase of [0, 0.9, 2.1, 3.8, 5.5]) {
-    game.drawCephalopodSwim(art, 0, 0, 78, phase, false, 0, 1, true);
+    game.drawCephalopodSwim(art, 0, 0, 78, phase, false, 0, 1, true, grabX);
   }
   const cols = meshes[0][0].length - 1;
   const row = 9; // rows=10 → v=0.9，腕足卷曲区
-  // 锁定后：腕足区所有顶点在整段相位里完全不动（卷曲处稳稳贴钩柄）。
+  // 1) 贴钩那条腕足（grabX 附近）必须严格不漂移——保证钩柄始终贴住触手。
   for (let m = 1; m < meshes.length; m += 1) {
     for (let i = 0; i <= cols; i += 1) {
+      const u = i / cols;
+      if (Math.abs(u - grabX) > 0.1) continue;
       const p = meshes[m][row][i], b = meshes[0][row][i];
       assert.ok(Math.abs(p.x - b.x) < 1e-9 && Math.abs(p.y - b.y) < 1e-9,
-        `grabLock 第${m}帧腕足顶点(${row},${i})不应漂移`);
+        `抓钩腕足第${m}帧顶点(${row},${i})不应漂移`);
     }
   }
-  // 非锁定巡游时：腕足确实在动（保证锁死只用于咬钩，不影响正常游动）。
+  // 2) 远离 grabX 的腕足必须真的在动——这是"触手灵动"的核心回归点。
+  let freeMoved = 0;
+  for (let i = 0; i <= cols; i += 1) {
+    const u = i / cols;
+    if (Math.abs(u - grabX) < 0.34) continue;
+    const p = meshes[2][row][i], b = meshes[0][row][i];
+    freeMoved = Math.max(freeMoved, Math.hypot(p.x - b.x, p.y - b.y));
+  }
+  assert.ok(freeMoved > 0.5, `咬钩时非抓钩腕足应摆动（实测 ${freeMoved.toFixed(2)}px）`);
+  // 3) 非锁定巡游时：腕足同样在动。
   const swimMeshes = [];
   game.drawMeshTriangles = (a, points) => swimMeshes.push(points);
   game.drawCephalopodSwim(art, 0, 0, 78, 0, false, 0, 1, false);
@@ -1285,4 +1299,158 @@ test("本轮AI新绘13款贴图：头右尾左、身体尾巴水平、无白底�
       assert.ok(!opaque(cx, cy), `${id} 四角应透明，不能有白底残留`);
     }
   }
+});
+
+test("神龙游动有大幅 S 形形变：尾端明显摆动、头端稳定咬钩、含双谐波", () => {
+  // 用户反馈：龙身体死板、像纸片飘。旧版摆幅被压到体宽 5.5%、头端 35% 锁死、
+  // 只有单一正弦。新版双谐波行波，尾端摆幅达体宽 13%、头端仍稳。
+  const art = { width: 624, height: 300 };
+  const width = 240;
+  const meshes = captureMesh((game, a) => {
+    for (const phase of [0, 0.8, 1.6, 2.4]) {
+      game.drawDragonWave(a, 0, 0, width, false, true, phase, 12);
+    }
+  }, art);
+  const cols = meshes[0].cols;
+  const rows = meshes[0].rows;
+  // 1) 尾端（tail=1，头朝右时 u=0）相对中线有明显纵向位移。
+  const midY = (row, i) => meshes[0].points[row][i].y;
+  let tailSwing = 0;
+  for (let m = 1; m < meshes.length; m += 1) {
+    for (let row = 0; row <= rows; row += 1) {
+      const d = Math.abs(meshes[m].points[row][0].y - meshes[0].points[row][0].y);
+      tailSwing = Math.max(tailSwing, d);
+    }
+  }
+  assert.ok(tailSwing > width * 0.08,
+    `龙尾应有大幅摆动（实测 ${tailSwing.toFixed(1)}px > ${(width * 0.08).toFixed(1)}px）`);
+  // 2) 头端（u=cols，tail=0）位移很小——嘴要稳稳咬住钩。
+  let headSwing = 0;
+  for (let m = 1; m < meshes.length; m += 1) {
+    for (let row = 0; row <= rows; row += 1) {
+      const d = Math.abs(meshes[m].points[row][cols].y - meshes[0].points[row][cols].y);
+      headSwing = Math.max(headSwing, d);
+    }
+  }
+  assert.ok(headSwing < tailSwing * 0.45,
+    `头端应远稳于尾端（头 ${headSwing.toFixed(1)}px vs 尾 ${tailSwing.toFixed(1)}px）`);
+  // 3) 源码仍保留双谐波：两个不同频率的正弦叠加，不是单条正弦。
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fn = src.slice(src.indexOf("  drawDragonWave("), src.indexOf("  drawMarineSwim("));
+  assert.ok(fn.includes("const main = Math.sin") && fn.includes("const sub = Math.sin"),
+    "龙身行波必须是主波+次波双谐波，单一正弦会显得死板");
+});
+
+test("四条神话龙各有威压能量层：绕身光点+上浮灵尘+护体星芒", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fx = src.slice(src.indexOf("drawSignatureFx(def, x, y, width, opts"));
+  for (const id of ["dragongreen", "dragoncandle", "dragonwhale", "dragonstar"]) {
+    const body = fx.slice(fx.indexOf(`case "${id}":`));
+    const next = body.indexOf("\n      case \"", 8);
+    const branch = body.slice(0, next < 0 ? body.length : next);
+    assert.ok(branch.includes("energyOrbit("), `${id} 应有绕身能量轨道`);
+    assert.ok(branch.includes("energyMotes("), `${id} 应有上浮灵尘`);
+    assert.ok(branch.includes("guardHalos("), `${id} 应有护体星芒`);
+  }
+  // 三原语本身必须是点阵/径向渐变，不能退回 ribbon/arcBand 硬边。
+  const helpers = fx.slice(fx.indexOf("const energyOrbit"), fx.indexOf("ctx.globalAlpha = clamp(alpha"));
+  assert.ok(helpers.includes("glowOrb(") && helpers.includes("star("),
+    "威压原语用发光点阵，不是色带/弧带");
+});
+
+test("水族馆传说侧视大鱼用随尺寸缩放的整条行波，不再固定 6px 弱摆尾", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const tank = src.slice(src.indexOf("  drawFarmTank("), src.indexOf("  /** 特殊生物的柔光"));
+  assert.ok(tank.includes('legend && spec.style === "fish"'),
+    "传说级 style=fish 大鱼要走专门分支");
+  const branch = tank.slice(tank.indexOf('legend && spec.style === "fish"'));
+  const until = branch.indexOf("} else {");
+  const body = branch.slice(0, until < 0 ? branch.length : until);
+  assert.ok(body.includes("drawMarineSwim("), "改用整条 S 形行波");
+  assert.ok(body.includes("clamp(width * 0.17"), "摆幅随展示尺寸缩放，不再写死 6px");
+  assert.ok(!tank.includes("amount: 6 }"), "不该再残留固定 6px 摆尾调用");
+});
+
+test("北海巨妖/冥海守望者的腕足按贴图 u 分带独立相位，脸区锁定", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fn = src.slice(src.indexOf("  drawTentacleSwim("), src.indexOf("  /**\n   * 水母游动"));
+  assert.ok(fn.includes("const band = u *"), "按 u 把腕足切分成独立带");
+  assert.ok(fn.includes("phase * (1.05 + Math.sin(band"), "每条腕足相位/频率独立");
+  assert.ok(fn.includes("faceLock") && fn.includes("armMask"), "脸锁定、腕足区单独掩码");
+  assert.ok(fn.includes("drawMeshTriangles("), "仍走共享顶点网格，不撕裂");
+  assert.ok(!fn.includes("drawHumanoidSwim("), "不再借用全身统一步态");
+});
+
+test("冥夜龙鲸动态烛焰覆盖静态贴纸，幽蓝海鲲羽翼用三原语增强", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fx = src.slice(src.indexOf("drawSignatureFx(def, x, y, width, opts"));
+  const mw = fx.slice(fx.indexOf('case "midnightwhale":'));
+  const mwBody = mw.slice(0, mw.indexOf("\n      case \"", 8));
+  assert.ok(mwBody.includes("globalCompositeOperation = \"screen\""), "焰用加法混合点亮");
+  assert.ok(mwBody.includes("bezierCurveTo") && mwBody.includes("flick"), "火舌轮廓随相位跳动，非静态贴纸");
+  assert.ok(mwBody.includes("const flame"), "有独立的动态焰形绘制");
+  const ds = fx.slice(fx.indexOf('case "duskserpent":'));
+  const dsBody = ds.slice(0, ds.indexOf("\n      case \"", 8));
+  assert.ok(dsBody.includes("energyOrbit(") && dsBody.includes("energyMotes("),
+    "海鲲羽翼用绕身能量轨+上浮灵尘原语增强");
+  assert.ok(dsBody.includes("globalCompositeOperation = \"screen\""), "光羽用加法辉光");
+});
+
+test("传说侧视大鱼的整条行波在水族馆/咬钩/水下巡游/出水四条路径全部一致", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  // 水族馆
+  assert.ok(src.includes('legend && spec.style === "fish"'),
+    "水族馆分支存在");
+  // 咬钩/收线/接近：hookPose 必须把 highTier 传进 drawBitePose
+  assert.ok(src.includes("highTier: isHighTier(def.tier)"),
+    "hookPose 向咬钩姿态传递稀有度");
+  assert.ok(src.includes('pose.highTier && spec.style === "fish"'),
+    "咬钩/收线用同一套行波");
+  // 水下巡游
+  assert.ok(src.includes('isHighTier(fish.def.tier) && spec.style === "fish"'),
+    "水下巡游用同一套行波");
+  // 出水飞溅
+  assert.ok(src.includes('isHighTier(jump.def.tier) && style === "fish"'),
+    "出水飞溅用同一套行波");
+  // 四条路径都必须真的调用 drawMarineSwim，而不是只留在注释里
+  const fishBranches = src.match(/(?:legend|pose\.highTier|isHighTier\([^)]+\))[^;\n]*&&[^\n]*style === "fish"/g) || [];
+  assert.ok(fishBranches.length >= 4,
+    `应有四条 style=fish 传说分支，实际 ${fishBranches.length}`);
+});
+
+test("海龟四鳍绕根部大幅划水，龟壳与头部保持稳定不动", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fn = src.slice(src.indexOf("  drawTurtlePaddle("), src.indexOf("  drawSwimmer("));
+  assert.ok(fn.includes("const fins = ["), "四鳍参数表存在");
+  assert.ok(fn.includes("drawMeshTriangles("), "走共享顶点网格，边缘连续不撕裂");
+  assert.ok(!fn.includes("swim_turtle_f"), "不再依赖 8 帧静态图");
+  assert.ok(!fn.includes("ctx.rotate(angle + stroke"), "不再靠整体摆动演游动");
+  // 对角鳍反相
+  assert.ok(fn.includes("off: Math.PI"), "对角鳍反相，交替划水");
+  // 鳍根部权重为 0：头部/龟壳区域不参与形变
+  assert.ok(fn.includes("dist < 1") && fn.includes("w < 0.01"), "鳍根部之外的区域权重为 0");
+
+  // 行为级：捕获网格顶点，量化鳍尖 vs 龟壳的跨相位位移
+  const art = { width: 680, height: 537 };
+  const capture = (phase) => captureMesh(
+    (g) => g.drawTurtlePaddle(art, 0, 0, 132, false, phase), art)[0].points;
+  const a = capture(0);
+  const b = capture(Math.PI / 2);
+  const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  // 鳍尖区域（下前大鳍尖端约 u=0.43, v=0.92）应有明显位移
+  const cols = a[0].length - 1, rows = a.length - 1;
+  let finMax = 0;
+  for (let j = 0; j <= rows; j += 1) {
+    for (let i = 0; i <= cols; i += 1) {
+      const u = i / cols, v = j / rows;
+      if (u > 0.35 && u < 0.55 && v > 0.8) {
+        finMax = Math.max(finMax, dist(a[j][i], b[j][i]));
+      }
+    }
+  }
+  // 龟壳中心区域（u≈0.35, v≈0.4）应几乎不动
+  const shell = dist(a[Math.round(rows * 0.4)][Math.round(cols * 0.35)],
+                     b[Math.round(rows * 0.4)][Math.round(cols * 0.35)]);
+  assert.ok(finMax > 4, `鳍尖跨相位位移应明显（>4px），实际 ${finMax.toFixed(2)}px`);
+  assert.ok(shell < 0.5, `龟壳区域应稳定（<0.5px），实际 ${shell.toFixed(2)}px`);
 });

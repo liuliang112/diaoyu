@@ -179,7 +179,7 @@ export const SEA_INFO = {
 };
 
 /** 海域档位：目标条数、咬钩概率、关卡范围。 */
-// 咬钩基础率刻意压低：一竿现在包含「下沉 + 8 秒停留 + 收线」，
+// 咬钩基础率刻意压低：一竿现在包含「下沉 + 30 秒停留 + 收线」，
 // 若仍保持过去 64%~84% 的咬钩率，玩家几乎每次刚落钩就中鱼，节奏会太密。
 const BANDS = [
   { max: 10,  sea: "shallow", goal: 3, bite: 0.55 },
@@ -375,11 +375,6 @@ for (const fish of FISH) {
 // 直接旋转会「竖着游」。这里给乌龟和三条神龙准备水平游动版。
 for (const key of ["turtle", "dragongreen", "dragoncandle", "dragonstar", "leviathan", "dragonwhale", "tidewraith", "dolphin", "whaleshark", "orca", "humpback", "ray", "deepray"]) {
   TEXTURE_FILES[`swim_${key}`] = `res/textures/creatures/swim_${key}.png`;
-}
-
-// 海龟划水用 8 张连续形变帧：整张图平滑扭曲，鳍动而壳不裂，没有运行时拼缝。
-for (let i = 0; i < 8; i += 1) {
-  TEXTURE_FILES[`swim_turtle_f${i}`] = `res/textures/creatures/swim_turtle_f${i}.png`;
 }
 
 export const REQUIRED_TEXTURES = Object.keys(TEXTURE_FILES);

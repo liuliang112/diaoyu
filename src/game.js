@@ -117,7 +117,6 @@ const SEA_TABS = [
 ];
 
 /** 海龟划水用 8 张预生成形变帧，整张图连续扭曲，不需要运行时切片拼缝。 */
-const TURTLE_FRAME_COUNT = 8;
 
 /** 恐怖系神话/传说：压迫感来自墨云、暗涡、幽光符点与黑雾，绝不用体外假肢体。 */
 const DREAD_IDS = new Set([
@@ -665,6 +664,13 @@ export class FishingGame {
     this.updateLegendVisitors(dt);
     this.updateShoals(dt);
     this.updatePredation(dt);
+    // 弹窗打开时冻结钓鱼状态机，只让上面的生态动画继续游动。
+    // beginSnap 会先 afterFishGone 把 phase 置回 idle，再挂上断竿卡片；
+    // 旧版 update() 无条件推进 updateSea，idle 的 autoCastT 会继续累加，
+    // 玩家还在看"鱼竿断了"卡片，背后已经自动抛钩——点"继续垂钓"又被
+    // continueRound 重置成新一竿，钩和进度全对不上。通关/设置等弹窗同理。
+    // snapFx 的气泡与断口回弹在 update() 里独立推进，不受这里影响。
+    if (this.popup) return;
     if (this.phase === "intro") {
       this.introT += dt;
       // 出手时机跟着挥竿进度走：竿前挥到顶点（CAST_RELEASE）的那一刻才放钩，
@@ -836,6 +842,18 @@ export class FishingGame {
           if (fish.dir < 0 && fish.x < -90) fish.x = W + 90;
         }
       }
+      // 边缘游入的补鱼：把世界 y 从屏外起点平滑带到目标水层。
+      // 相机静止时没有视差推鱼，没有这段过渡鱼就会停在外永远进不来；
+      // 直接把起点放到屏内又会变成"凭空出现"，所以必须走连续插值。
+      if (fish.entryGlide) {
+        const glide = fish.entryGlide;
+        glide.t += dt;
+        const gp = clamp(glide.t / glide.dur, 0, 1);
+        const ge = gp * gp * (3 - 2 * gp);
+        fish.baseY = glide.fromY + (glide.toY - glide.fromY) * ge;
+        if (fish.jellyHomeY !== undefined) fish.jellyHomeY = fish.baseY;
+        if (gp >= 1) fish.entryGlide = null;
+      }
       if (spec.style === "jelly") {
         // 竖直方向同样走"喷射—惯性—缓降"：积分速度并有极弱的回中力，
         // 水母会在自己的水层里慢慢上下兜圈，不会被相位硬拽成机械正弦。
@@ -877,8 +895,9 @@ export class FishingGame {
       const layer = this.activeFishLayer >= 0
         ? this.activeFishLayer : layerOfRatio(this.underwaterDepthRatio());
       const used = this.communityUsed(this.fish.filter((fish) => !fish.approaching));
-      // 镜头停住（waiting/bite，cam 不再变化）时鱼不会随视差移动，若还从屏外补鱼
-      // 就会永远卡在边缘外、水里变空。此时改为直接铺进可见区维持画面。
+      // 镜头停住（waiting/bite，cam 不再变化）时鱼不会随视差移动：
+      // 旧版此时直接 fillView 把鱼铺进可见屏，玩家看到的就是"凭空出现"。
+      // 改为 fromEdge 从屏外起步 + entryGlide 游入，密度照旧维持但过程连续。
       const settled = ["waiting", "bite"].includes(this.phase);
       const fresh = [];
       for (let i = 0; i < layered; i += 1) {
@@ -886,15 +905,15 @@ export class FishingGame {
         used.set(def.id, (used.get(def.id) || 0) + 1);
         const fish = this.makeFish(false, {
           def, layer, layerFade: 1,
-          ...(settled ? { fillView: true } : { enterEdge: true }),
+          ...(settled ? { fromEdge: true } : { enterEdge: true }),
           extra: { visitor: false, role: "community" },
         });
         this.fish.push(fish);
         fresh.push(fish);
       }
-      // 新补的分层鱼必须横向错开：makeFish(true/atEdge) 会把 worldX 钉在屏幕
-      // 边缘的固定两点，连续补鱼就竖着叠成一列（用户截图四只鮟鱇叠在右侧）。
-      // 用视野内均匀槽位重排新鱼，只动 worldX，不碰纵向（纵向靠 rand 已错落）。
+      // 新补的分层鱼必须横向错开：连续补鱼若落在同一 worldX 就竖着叠成一列
+      // （用户截图四只鮟鱇叠在右侧）。用视野内均匀槽位重排新鱼，只动 worldX；
+      // fromEdge 鱼的纵向正从屏外平滑游入，碰它就会打断入场过渡。
       if (fresh.length) {
         const camX = this.lookCamX();
         fresh.forEach((fish, i) => {
@@ -951,7 +970,7 @@ export class FishingGame {
         ...opts,
         layer,
         layerFade: 1,
-        ...(["waiting", "bite"].includes(this.phase) ? { fillView: true } : { enterEdge: true }),
+        ...(["waiting", "bite"].includes(this.phase) ? { fromEdge: true } : { enterEdge: true }),
       };
     }
     const visitor = this.makeFish(true, opts);
@@ -1244,8 +1263,8 @@ export class FishingGame {
     const bottom = this.H - 232;
     this.dropPlan.targetY = depthToY(this.dropPlan.ratio, top, bottom);
     this.dropT = 0;
-    // 下沉时长按海域深度分级：浅海不到两秒，午夜深渊约十秒走完整条水柱，
-    // 速度明显快于旧版，但仍有时间看清光线变暗和三层鱼群更替。
+    // 下沉时长按海域深度分级，梯度是【越深越快】：浅海慢悠悠沉约 3.4s 看清
+    // 三层生态，海沟 1.9s 快速掠过。深度感靠背景放大/滚动距离而非干等时长。
     this.dropDur = dropDuration(sea, this.dropPlan.ratio);
     this.dropTrail = [];
     this.phase = "dropping";
@@ -1253,7 +1272,7 @@ export class FishingGame {
   }
 
   /**
-   * 下沉镜头：只在钩子真正往下掉的那 1.9 秒推进，结束停在当前深度。
+   * 下沉镜头：只在钩子真正往下掉的那段时间推进，结束停在当前深度。
    * descentCam 是"镜头往下游了多少"，绘制时把微粒/光柱按这个量上移，
    * 鱼群再叠加一点视差，画面看起来就是镜头跟着钩一起往下沉。
    */
@@ -1297,22 +1316,29 @@ export class FishingGame {
   }
 
   /**
-   * 镜头归零后重铺水下常驻鱼：清空旧的分层鱼（它们的世界坐标绑在旧 cam 上已失效），
-   * 用 fillView 在当前可见屏重新撒一层，避免 idle/重抛空窗期水里没鱼。
+   * 镜头归零后维持水下常驻鱼：只淘汰真正落到屏外、看不见的深层鱼，
+   * 浅层鱼此刻正好在可见区，必须保留。旧版整群清空再 fillView 重铺，
+   * 玩家看到的就是"一眨眼满屏鱼凭空冒出来"。补位鱼从屏幕边缘游入。
    */
   respawnSettledSchool() {
     const layer = Math.max(0, Math.min(DEPTH_LAYERS - 1, this.activeFishLayer));
-    // 保留咬钩/访客/鱼群/捕食表演相关的鱼，只清分层常驻鱼。
-    this.fish = this.fish.filter((fish) => fish.approaching || fish.biteOnly
-      || fish.role === "visitor" || fish.role === "shoal"
-      || fish.swallowT !== undefined || fish.predationRole);
+    this.fish = this.fish.filter((fish) => {
+      if (fish.approaching || fish.biteOnly || fish.role === "visitor"
+        || fish.role === "shoal" || fish.swallowT !== undefined || fish.predationRole) return true;
+      if (!fish.layerCompensated || fish.role !== "community") return true;
+      // cam 此刻已归零，世界坐标就是屏幕坐标。只清掉远在屏下、玩家看不到的深层鱼，
+      // 浅层鱼仍在可见区，保留它们才不会出现"整群消失又整群出现"。
+      return fish.y <= this.H + FISH_EXIT_MARGIN;
+    });
     const target = this.communityTarget();
     const used = this.communityUsed(this.fish);
-    for (let i = this.fish.filter((f) => f.role === "community").length; i < target; i += 1) {
+    const alive = this.fish.filter((f) => f.role === "community" && !f.approaching).length;
+    for (let i = alive; i < target; i += 1) {
       const def = this.communityFishForLayer(layer, used);
       used.set(def.id, (used.get(def.id) || 0) + 1);
+      // 从屏幕边缘游入，不在可见屏内凭空生成。
       this.fish.push(this.makeFish(true, {
-        def, layer, layerFade: 1, fillView: true,
+        def, layer, layerFade: 1, fromEdge: true,
         extra: { visitor: false, role: "community" },
       }));
     }
@@ -1404,9 +1430,13 @@ export class FishingGame {
       // 分层鱼靠视差连续穿屏、出场即回收，已无"换层淡入淡出"机制；
       // layerFade 必须给 1 —— 给 0 且没有任何淡入逻辑，鱼会以 globalAlpha=0
       // 完全透明地待在目标区，玩家看到的就是"钩到底水层空空没鱼"。
-      this.fish.push(this.makeFish(true, {
-        def, layer, layerFade: 1, extra: { visitor: false, role: "community" },
-      }));
+      // 关键：这里必须走 underwaterCommunityOpts。旧版直接 makeFish(true,{def,layer})
+      // 命中 makeFish 的 opts.layer 分支，把鱼撒在本层可见屏内；而 beginWait 时镜头
+      // 已停稳、视差不再推鱼，玩家看到的就是"凭空冒出一条鱼"。统一从屏外 entryGlide
+      // 游入，密度照旧维持但过程连续。
+      this.fish.push(this.makeFish(true, this.underwaterCommunityOpts(layer, {
+        def, layerFade: 1, extra: { visitor: false, role: "community" },
+      })));
     }
     // 补进来的鱼横向铺进当前视野：不调用的话它们按世界带撒，2.6 倍带宽下
     // 大半落在屏外，钩停稳的目标区看着就是空的。
@@ -1419,7 +1449,7 @@ export class FishingGame {
     // 钩停到目标层后把这一层补到停留密度：沿途每层只有 4 条，
     // 不补的话玩家盯得最久的目标区域反而最空。
     this.fillSettledFish();
-    // 钩在这层停留约 8 秒；没鱼咬也停满，避免刚落钩就立刻重抛。
+    // 钩在这层停留约 30 秒；没鱼咬也停满，避免刚落钩就立刻重抛。
     this.waitLimit = HOOK_DWELL + 0.2;
     for (const fish of this.fish) fish.approaching = false;
     this.approachFish = null;
@@ -1470,7 +1500,7 @@ export class FishingGame {
       const timing = approachTiming(this.biteAt, dist);
       this.approachDur = timing.approachDur;
       this.biteAt = timing.biteAt;
-      // approachTiming 只保证鱼游到位；停留上限仍由深度区的 8 秒决定。
+      // approachTiming 只保证鱼游到位；停留上限仍由深度区的 30 秒决定。
       this.waitLimit = Math.max(HOOK_DWELL + 0.2, timing.waitLimit);
     }
   }
@@ -2446,6 +2476,10 @@ export class FishingGame {
     // 这样浅层鱼随镜头上移游出画面、当前层的鱼正好落在视野中央。
     let depthY;
     let layerCompensated = false;
+    // 边缘游入的补鱼：从屏外起点平滑游到目标水层。相机静止（等待/咬钩/镜头归零）
+    // 时视差不再推鱼，若直接 fillView 铺在可见屏就是"凭空出现"；有这条过渡，
+    // 鱼才会真正从屏幕上/下边缘游进来。
+    let entryGlide = null;
     if (opts.fillView) {
       // 入水首次/开局：鱼铺在当前可见屏幕。下潜时随视差上浮，逐条从上边缘游出；
       // 出屏后由 updateFish 从下方补新鱼进来，形成持续穿屏的动态。
@@ -2462,6 +2496,17 @@ export class FishingGame {
         depthY = camY + rand(this.waterTop() + 50, this.H - 50);
       }
       layerCompensated = true;
+    } else if (opts.fromEdge) {
+      // 相机静止时的补鱼（等待/咬钩/镜头归零重铺）：从较近的屏幕外缘生成，
+      // 用 entryGlide 在 1~2 秒内游到本层目标位置。玩家看到的是鱼从边缘游进来，
+      // 而不是某一帧整群直接出现在可见屏中央。
+      const camY = (this.descentCam || 0) * FISH_PARALLAX;
+      const layer = opts.layer ?? layerOfRatio(this.underwaterDepthRatio());
+      const targetY = this.layerWorldY(layer, rand(0.12, 0.88));
+      const fromTop = targetY - camY < this.H * 0.5;
+      depthY = camY + (fromTop ? -rand(30, 110) : this.H + rand(30, 110));
+      entryGlide = { fromY: depthY, toY: targetY, t: 0, dur: rand(1.3, 2.1) };
+      layerCompensated = true;
     } else if (opts.enterEdge) {
       // 换层/出屏补鱼：从【运动来向的屏幕之外】进入，随视差连续穿屏。
       // 下潜时鱼相对屏幕上浮，新鱼从下方屏外进；收线时鱼相对下沉，新鱼从上方屏外进。
@@ -2475,7 +2520,15 @@ export class FishingGame {
         // 浅水区不往下走——正是"收线鱼全跑到浅水区"的根因。
         const layer = opts.layer ?? layerOfRatio(this.underwaterDepthRatio());
         const layerLo = this.layerWorldY(layer, 0);
-        depthY = Math.max(camY - rand(10, 110), layerLo);
+        const edgeY = camY - rand(20, 110);
+        if (edgeY >= layerLo) {
+          depthY = edgeY;
+        } else {
+          // 目标层上沿已经落进可见屏：直接夹到 layerLo 就是鱼在屏内凭空出现。
+          // 改为从屏幕上方外缘起步，再由 entryGlide 平滑游到层上沿。
+          depthY = camY - rand(40, 110);
+          entryGlide = { fromY: depthY, toY: layerLo + rand(0, 48), t: 0, dur: rand(1.1, 1.8) };
+        }
       } else {
         // 下潜补鱼从屏幕下边缘之外进，rand 让同批鱼【纵向错落】，
         // 随视差一条条上浮穿屏——连续鱼流，而不是同时到达的"一条带"。
@@ -2539,19 +2592,25 @@ export class FishingGame {
       // 此时不能靠 fishLayer(def) 判断该不该重新撒到视野里，否则整层鱼全留在屏外。
       spreadLayer: opts.layer ?? null,
       layerFade: opts.layerFade ?? 1,
-      // 入场方式标记：enterEdge=从屏幕外进场（换层/补鱼），fillView=铺满可见屏（开局/停稳）。
+      // 入场方式标记：enterEdge=从屏幕外进场（换层/补鱼），fillView=铺满可见屏（开局/停稳），
+      // fromEdge=相机静止时从边缘游入；entryGlide 是真正驱动平滑入场的状态。
       // 仅作记录便于调试/测试，运动逻辑只看 layerCompensated。
       enterEdge: !!opts.enterEdge,
       fillView: !!opts.fillView,
+      fromEdge: !!opts.fromEdge,
+      entryGlide,
       retiring: false,
       speed: def.speed * rand(0.86, 1.14) * (W / 750),
       bob: rand(0, 4),
       phase: rand(0, Math.PI * 2),
-      // 限时访客：游过一次就离场，冷却后再来，不像常驻小鱼那样无限循环霸屏。
-      // 稀有也纳入访客制——否则鲨鱼/鲸鱼/章鱼会长期混在常驻池里反复出现（截图里一大堆大生物的根因）。
-      visitor: !!opts.visitor || isBigVisitor(def),
-      role: opts.role || (isBigVisitor(def) ? "visitor" : "community"),
       ...opts.extra,
+      // 限时访客：游过一次就离场，冷却后再来，不像常驻小鱼那样无限循环霸屏。
+      // 大稀客（rare/legend/myth）强制访客身份，且必须放在 opts.extra 展开【之后】——
+      // 旧版放在前面，补鱼路径的 extra.role="community" 会把它覆盖成常驻鱼，
+      // 于是稀有大生物绕过同屏上限、永不游走（同屏一堆鲨鱼/海龟的根因）。
+      visitor: isBigVisitor(def) || !!opts.visitor || !!(opts.extra && opts.extra.visitor),
+      role: isBigVisitor(def) ? "visitor"
+        : (opts.role || (opts.extra && opts.extra.role) || "community"),
     };
   }
 
@@ -2576,10 +2635,12 @@ export class FishingGame {
   communityFishForLayer(layer, used = null, sea = this.levelDef.sea) {
     const bandSea = bandSeaForLayer(sea, layer);
     const all = fishForSea(bandSea).filter(isCommunityFish);
-    const rare = fishForSea(bandSea).filter((def) => def.tier === "rare");
-    // 常驻鱼 + 该带 rare 大稀客：深海各层普通鱼很少，纳入 rare 当背景巡游，
-    // 生态才不会空。不改钓获概率，也不进限时访客通道。
-    const candidates = [...all, ...rare];
+    // 常驻池只放普通 + 高级鱼。rare/legend/myth 一律走 updateLegendVisitors 的
+    // 限时访客通道：游过一次即离场、同屏最多一条。旧版把 rare 也塞进常驻候选，
+    // 补鱼时又用 extra.role="community" 覆盖掉 visitor 标记，稀有大生物就变成
+    // 永不离场的背景鱼、绕开同屏上限——同屏一堆鲨鱼/海龟的根因（用户实测反馈）。
+    // 深海层普通鱼少不会空：下面 pool<2 会退回本带整池，仍有 3~7 种常驻鱼轮转。
+    const candidates = all;
     // 同海域内仍按水深细分三层；跨深度带借鱼时用该带整池，保证浅/中/底物种明显不同。
     let pool = bandSea === sea ? fishForLayer(sea, layer, candidates) : candidates;
     // 某些海域本层的广布鱼不足两种（阳光浅滩底层只有扇贝、蓝色海域中层空池、
@@ -2587,9 +2648,9 @@ export class FishingGame {
     // 不足两种时退回本带整池：都在同一海域，物种仍真实，只是不再单调。
     if (pool.length < 2) pool = candidates;
     if (!pool.length) pool = fishForSea(sea).filter(isCommunityFish);
-    if (!pool.length) return all[0] || rare[0] || FISH[0];
+    if (!pool.length) return all[0] || FISH[0];
     // 自己按物种轮转，而不是 pickCommunityDef——后者内部 filter(isCommunityFish)
-    // 会滤掉 rare，导致深海深层只剩一种普通鱼刷满屏。这里保证同层多种鱼轮换出场。
+    // 会滤掉大稀客；这里候选池本身已全是常驻鱼，轮转保证同层多种鱼均匀出场。
     const counts = new Map();
     for (const [id, n] of used || []) counts.set(id, n);
     const min = Math.min(...pool.map((def) => counts.get(def.id) || 0));
@@ -2743,11 +2804,12 @@ export class FishingGame {
       const settled = ["waiting", "bite", "tug", "landing"].includes(this.phase);
       want = settled ? [6, 6, 6][layer] ?? 6 : [4, 4, 4][layer] ?? 4;
     }
-    // 容量口径必须与 communityFishForLayer 的候选池一致：那里把 rare 也纳入
-    // 常驻背景（深海各层普通鱼太少，不纳入就空）。若这里只算 mid，幽暗海沟
-    // 只有 3 种 mid => 容量 4，钩停稳的目标区永远最多 4 条，看着"几乎没鱼"。
+    // 容量口径必须与 communityFishForLayer 的候选池一致：常驻池只含普通+高级，
+    // 稀有大生物走限时访客通道、不占常驻容量。幽暗海沟/幽蓝海沟这类深海海域
+    // 常驻种少（3~7 种），容量会压低目标条数，但换来的是同屏不再堆大生物；
+    // 目标区的密度靠限时访客经过和饵鱼群补观感，不再靠 rare 常驻硬凑。
     const all = fishForSea(this.levelDef.sea);
-    const pool = [...all.filter(isCommunityFish), ...all.filter((def) => def.tier === "rare")];
+    const pool = all.filter(isCommunityFish);
     const capacity = pool.reduce((sum, def) => sum + speciesLimit(def), 0);
     return Math.min(want, capacity);
   }
@@ -2756,7 +2818,8 @@ export class FishingGame {
    * 水下常驻鱼的统一撒鱼参数。任何在钓鱼过程中补进来的鱼都必须走这里：
    * 旧版 addSchool/replaceCaughtFish 用 makeFish 的默认屏幕坐标，补出来的鱼
    * 没有 layerCompensated，收线时钩和背景一路上升，它们却钉在浅水屏位，
-   * 就是"鱼全跑到浅水区"反复复发的根源。
+   * 就是"鱼全跑到浅水区"反复复发的根源。相机停稳时改走 fromEdge，鱼从屏幕
+   * 边缘游进来（entryGlide 平滑过渡），不再在可见屏里凭空冒出来。
    */
   underwaterCommunityOpts(layer, base = {}) {
     const settled = ["waiting", "bite"].includes(this.phase);
@@ -2764,7 +2827,7 @@ export class FishingGame {
       ...base,
       layer,
       layerFade: 1,
-      ...(settled ? { fillView: true } : { enterEdge: true }),
+      ...(settled ? { fromEdge: true } : { enterEdge: true }),
       extra: { role: "community", ...(base.extra || {}) },
     };
   }
@@ -4398,11 +4461,17 @@ export class FishingGame {
         ctx.scale((flip ? -1 : 1) * scale, scale);
         ctx.drawImage(art, -width / 2, -height / 2, width, height);
         ctx.restore();
+      } else if (legend && spec.style === "fish") {
+        // 传说级侧视大鱼（金帆鱼/珊瑚麒麟/幽蓝海鲲/星图鱼）是 512×512 方图，
+        // 鱼身只占画面中段；固定 6px 的竖切片摆尾经大面积留白稀释后肉眼几乎不动。
+        // 改用整条 S 形行波 + 随展示尺寸缩放的摆幅：头稳、身段弯曲、尾鳍大幅甩动。
+        this.drawMarineSwim(art, x, y, width, swim.phase * 1.5, flip,
+          swimArtFacing(def), clamp(width * 0.17, 14, 36));
       } else {
         this.drawFish(
           art, x, y, width,
           Math.sin(this.time * 7 + i) * 0.04,
-          { phase: swim.phase, amount: 6 },
+          { phase: swim.phase, amount: clamp(width * 0.055, 6, 12) },
           flip, def.faceRight,
         );
       }
@@ -4599,6 +4668,45 @@ export class FishingGame {
       ctx.beginPath();
       ctx.arc(bx, by, br, 0, Math.PI * 2);
       ctx.stroke();
+    };
+    // ── 神话威压三原语（点阵/径向渐变，杜绝折角带与假光圈）──────────────────
+    // 1) 绕身能量轨道：一串沿倾斜椭圆公转的发光点，近大远小、有明暗呼吸。
+    //    用离散光点而非连续椭圆线，读作流动的能量，绝不会被当成"套在身上的圈"。
+    const energyOrbit = (ox, oy, rx, ry, tilt, count, spin, color, coreColor) => {
+      for (let i = 0; i < count; i += 1) {
+        const a = spin + (i / count) * Math.PI * 2;
+        const ex = Math.cos(a) * rx;
+        const ey = Math.sin(a) * ry;
+        const px = ox + ex * Math.cos(tilt) - ey * Math.sin(tilt);
+        const py = oy + ex * Math.sin(tilt) + ey * Math.cos(tilt);
+        const front = (Math.sin(a) + 1) / 2;         // 0 远 → 1 近
+        const pr = (1.1 + front * 1.9) * Math.max(0.72, r / 48);
+        ctx.globalAlpha = alpha * (0.16 + front * 0.5);
+        glowOrb(px, py, pr * 2.2, coreColor, color, "rgba(0,0,0,0)");
+      }
+    };
+    // 2) 上浮灵尘：从体内升起、明灭闪烁的光粒，制造"活着的能量场"。
+    const energyMotes = (mx, my, spread, rise, count, speed, color, coreColor) => {
+      for (let i = 0; i < count; i += 1) {
+        const p = (t * speed + i / count) % 1;
+        const px = mx + Math.sin(i * 2.7 + t * 0.9) * spread * (0.35 + p * 0.65);
+        const py = my + rise * 0.5 - p * rise;
+        const fade = Math.sin(p * Math.PI);
+        ctx.globalAlpha = alpha * fade * 0.82;
+        glowOrb(px, py, (1.2 + fade * 1.9) * Math.max(0.72, r / 48),
+          coreColor, color, "rgba(0,0,0,0)");
+      }
+    };
+    // 3) 脉冲星芒：绕核心缓慢明灭的大光点，强化"神性/威压"的第一眼冲击。
+    const guardHalos = (hx, hy, count, radius, speed, color) => {
+      for (let i = 0; i < count; i += 1) {
+        const a = t * speed + (i / count) * Math.PI * 2;
+        const px = hx + Math.cos(a) * radius;
+        const py = hy + Math.sin(a) * radius * 0.62;
+        const twinkle = 0.45 + 0.55 * Math.abs(Math.sin(t * 2.2 + i * 1.7));
+        ctx.globalAlpha = alpha * twinkle * 0.7;
+        star(px, py, (2 + twinkle * 2.4) * Math.max(0.72, r / 50), color, a);
+      }
     };
     // 精致特效原语：全部用填充体块，避免裸 stroke 细线与闭合椭圆光圈那种廉价感。
     // 发光球：径向渐变的三段核心光点（核心→中层→透明），带体积感。
@@ -5037,6 +5145,13 @@ export class FishingGame {
           glowOrb(px, py, (1.6 + intensity) * (1 - p * 0.4) * Math.max(0.8, r / 42),
             "rgba(255,250,226,0.95)", "rgba(255,178,86,0.52)", "rgba(255,104,44,0)");
         }
+        // 4) 炎轮：绕身公转的火种能量点 + 上升热焰灵尘 + 护体火星，
+        //    把"口衔烛火"的暖金神龙衬托成烈焰战神，仍不画闭合椭圆光圈。
+        energyOrbit(x, y, r * 1.2, r * 0.5, 0.26, 16, -t * 0.46,
+          "rgba(255,150,64,0.45)", "rgba(255,246,210,0.95)");
+        energyMotes(x, y - r * 0.1, r * 0.9, r * 2.3, 13, 0.36,
+          "rgba(255,168,80,0.42)", "rgba(255,250,226,0.95)");
+        guardHalos(x, y, 6, r * 1.36, -0.38, "#ffd59a");
         break;
       }
       case "dragonwhale": {
@@ -5092,6 +5207,13 @@ export class FishingGame {
             i % 3 ? "rgba(255,210,120,0)" : "rgba(120,160,240,0)");
           if (i % 2 === 0) star(px, py, 1.8 + p * 2.6, i % 3 ? "#fff4c8" : "#d8ecff", t * 0.4 + i);
         }
+        // 4) 星轨护体：绕身公转的冰蓝星点 + 上浮星尘 + 护体星芒，
+        //    让星河龙鲸真正像拖着一整条星河的巨兽，而不是几条飘带。
+        energyOrbit(x, y, r * 1.3, r * 0.56, 0.3, 20, t * 0.33,
+          "rgba(150,190,255,0.45)", "rgba(236,246,255,0.96)");
+        energyMotes(x, y - r * 0.1, r * 1.0, r * 2.4, 15, 0.26,
+          "rgba(160,200,255,0.42)", "rgba(244,250,255,0.95)");
+        guardHalos(x, y, 7, r * 1.46, 0.3, "#dcecff");
         ctx.globalAlpha = alpha;
         break;
       }
@@ -5295,6 +5417,13 @@ export class FishingGame {
         glowOrb(hx, hy, (6 + intensity * 3) * 2.2,
           "rgba(255,250,220,0.95)", "rgba(255,224,150,0.5)", "rgba(255,200,110,0)");
         star(hx, hy, 5 + intensity * 3.4, "#ffe9a8", t * 0.8);
+        // 4) 星轨护阵：绕身公转的紫金星点 + 上浮星尘 + 护体星芒，
+        //    让星辉海龙真正像被整片星空簇拥，而不是几条静态星带。
+        energyOrbit(x, y, r * 1.26, r * 0.54, -0.3, 19, t * 0.4,
+          "rgba(196,150,255,0.45)", "rgba(255,240,192,0.96)");
+        energyMotes(x, y - r * 0.14, r * 0.98, r * 2.45, 14, 0.29,
+          "rgba(198,158,255,0.42)", "rgba(255,246,214,0.95)");
+        guardHalos(x, y, 7, r * 1.44, 0.36, "#e6c8ff");
         break;
       }
       case "dragongreen": {
@@ -5347,6 +5476,14 @@ export class FishingGame {
           glowOrb(lx - Math.sin(rot) * ls * 0.92, ly + Math.cos(rot) * ls * 0.92,
             ls * 0.34, "rgba(250,255,248,0.96)", "rgba(170,246,212,0.5)", "rgba(120,230,180,0)");
         }
+        // 4) 御风云涡：绕身公转的碧色能量点阵 + 上浮灵尘 + 护体星芒，
+        //    让青龙从"几片叶子"升级成真正的祥瑞神兽、第一眼就有威压感。
+        //    全部是离散光点，不是色带也不是闭合圈，缩小后依然通透。
+        energyOrbit(x, y, r * 1.24, r * 0.52, -0.28, 18, t * 0.42,
+          "rgba(120,238,178,0.42)", "rgba(232,255,242,0.95)");
+        energyMotes(x, y - r * 0.2, r * 0.95, r * 2.5, 14, 0.3,
+          "rgba(128,236,182,0.45)", "rgba(240,255,246,0.95)");
+        guardHalos(x, y, 6, r * 1.42, 0.34, "#c8ffe0");
         ctx.globalAlpha = alpha;
         break;
       }
@@ -5446,43 +5583,97 @@ export class FishingGame {
         break;
       }
       case "duskserpent": {
-        // 幽蓝海鲲：鲲化为鹏——背上升起的羽状光羽，逐片从翼根舒展，冷蓝带微光。
-        for (let i = 0; i < 7; i += 1) {
-          const p = (t * 0.26 + i / 7) % 1;
-          const fx = x - dir * r * 0.3 - dir * p * r * 1.1;
-          const fy = y - r * 0.35 - p * r * 0.7;
-          const fs = (7 + intensity * 3) * (1 - p * 0.4);
+        // 幽蓝海鲲：鲲化为鹏。旧版只有 7 片 ~10px 的小光羽，在 62~132px 的展示尺寸下
+        // 几乎看不出来，等于没特效。这里加强为三层：盘旋的冷蓝能量轨 + 上浮灵尘 +
+        // 更大更多、带加法辉光的舒展光羽，读作背后有羽翼在缓缓张开。
+        // 1) 绕身能量轨：冷蓝→冰白的光点沿倾斜椭圆公转，近大远小。
+        energyOrbit(x, y - r * 0.05, r * 1.05, r * 0.5, -0.28, 14, t * 0.7,
+          "rgba(150,206,255,0.9)", "rgba(232,246,255,1)");
+        // 2) 上浮灵尘：从背脊升起、明灭的冰蓝微粒。
+        energyMotes(x - dir * r * 0.2, y - r * 0.2, r * 0.9, r * 1.3, 12, 0.42,
+          "rgba(170,220,255,0.85)", "rgba(240,250,255,1)");
+        // 3) 羽状光羽：数量与尺寸都加大，带 screen 辉光，逐片从翼根向斜上方舒展。
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+        for (let i = 0; i < 11; i += 1) {
+          const p = (t * 0.3 + i / 11) % 1;
+          const fx = x - dir * r * (0.34 + p * 1.25);
+          const fy = y - r * (0.42 + p * 0.82);
+          const fs = (16 + intensity * 6) * (1 - p * 0.42) * (0.9 + Math.sin(t * 2 + i) * 0.12);
           ctx.save();
           ctx.translate(fx, fy);
-          ctx.rotate(-dir * 0.5 + Math.sin(t + i) * 0.18);
-          ctx.globalAlpha = alpha * (1 - p) * 0.85;
+          ctx.rotate(-dir * 0.52 + Math.sin(t * 1.4 + i) * 0.22);
+          ctx.globalAlpha = alpha * (1 - p) * 0.92;
           const fg = ctx.createLinearGradient(0, -fs, 0, fs);
-          fg.addColorStop(0, "rgba(226,242,255,0.9)");
-          fg.addColorStop(1, "rgba(110,168,240,0.35)");
+          fg.addColorStop(0, "rgba(238,248,255,0.98)");
+          fg.addColorStop(0.55, "rgba(150,198,255,0.7)");
+          fg.addColorStop(1, "rgba(96,150,238,0)");
           ctx.fillStyle = fg;
           ctx.beginPath();
           ctx.moveTo(0, -fs);
-          ctx.quadraticCurveTo(fs * 0.5, 0, 0, fs);
-          ctx.quadraticCurveTo(-fs * 0.2, 0, 0, -fs);
+          ctx.quadraticCurveTo(fs * 0.52, 0, 0, fs);
+          ctx.quadraticCurveTo(-fs * 0.24, 0, 0, -fs);
           ctx.fill();
           ctx.restore();
         }
+        ctx.restore();
         ctx.globalAlpha = alpha;
         break;
       }
       case "midnightwhale": {
-        // 冥夜龙鲸：额顶烛焰向上飘出暖色火烬，逐粒升腾后熄灭，深海里的引路烛火。
-        for (let i = 0; i < 8; i += 1) {
-          const p = (t * 0.4 + i / 8) % 1;
-          const hx = x + dir * r * 0.5 + Math.sin(t * 2 + i * 1.9) * r * 0.14;
-          const hy = y - r * 0.72 - p * r * 1.05;
-          ctx.globalAlpha = alpha * (1 - p) * 0.9;
-          glowOrb(hx, hy, (5 + intensity * 3) * (1 - p * 0.5),
-            "rgba(255,250,220,0.98)", "rgba(255,170,70,0.6)", "rgba(255,110,40,0)");
+        // 冥夜龙鲸：贴图额头自带一张【静态火焰贴纸】——单靠几点小火星根本盖不住，
+        // 玩家看到的就是"死画"。这里在贴纸原位画一团真正跳动的立体烛焰：
+        // 三层火舌轮廓随相位各自抖动、 elongation 呼吸，再用加法混合点亮，
+        // 让静态贴纸被动态焰完全吞没；外侧仍有升腾火烬与烛芯体积光。
+        // 锚点必须对准贴图里那张静态火焰贴纸的中心（贴图上 u≈0.72, v≈0.28），
+        // 否则动态焰飘在贴纸上方、静态火还在额头，看起来像多了两团火。
+        // 贴纸中心相对生物中心：Δx≈0.22*width≈0.4r，Δy≈-0.22*height≈-0.4r。
+        const fx = x + dir * r * 0.40;
+        const fy = y - r * 0.42;
+        const flick = 1 + Math.sin(t * 11) * 0.10 + Math.sin(t * 6.3 + 1.2) * 0.06;
+        // 焰形：一条底部宽、顶端收尖、左右抖动的火舌（贝塞尔闭合填充）。
+        const flame = (ox, oy, h, w, sway, inner, mid, outer) => {
+          const g = ctx.createRadialGradient(ox, oy - h * 0.25, 0, ox, oy - h * 0.25, h * 0.9);
+          g.addColorStop(0, inner);
+          g.addColorStop(0.5, mid);
+          g.addColorStop(1, outer);
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.moveTo(ox - w * 0.5, oy);
+          ctx.bezierCurveTo(ox - w * 0.62, oy - h * 0.38,
+            ox + sway - w * 0.30, oy - h * 0.62, ox + sway, oy - h);
+          ctx.bezierCurveTo(ox + sway + w * 0.30, oy - h * 0.62,
+            ox + w * 0.62, oy - h * 0.38, ox + w * 0.5, oy);
+          ctx.closePath();
+          ctx.fill();
+        };
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+        const fh = (r * 0.52 + intensity * 6) * flick;
+        const fw = r * 0.34;
+        const sway = Math.sin(t * 8.5) * fw * 0.22;
+        ctx.globalAlpha = alpha * 0.9;
+        flame(fx, fy, fh, fw, sway,
+          "rgba(255,246,200,0.95)", "rgba(255,150,60,0.55)", "rgba(255,90,30,0)");
+        // 内层高亮火舌：更短更亮，相位错开，制造火在舔动的层次。
+        ctx.globalAlpha = alpha;
+        flame(fx - fw * 0.06, fy - fh * 0.06, fh * 0.66, fw * 0.56,
+          Math.sin(t * 10.2 + 1) * fw * 0.14,
+          "rgba(255,255,236,1)", "rgba(255,206,110,0.75)", "rgba(255,150,50,0)");
+        ctx.restore();
+        // 烛芯体积光：压在焰根，让焰与额头衔接自然、不悬空。
+        ctx.globalAlpha = alpha;
+        glowOrb(fx, fy - fh * 0.12, (r * 0.34 + intensity * 6) * flick,
+          "rgba(255,252,230,0.92)", "rgba(255,190,90,0.5)", "rgba(255,120,50,0)");
+        // 升腾火烬：从焰尖飘出，越飘越淡越小。
+        for (let i = 0; i < 9; i += 1) {
+          const p = (t * 0.52 + i / 9) % 1;
+          const hx = fx + Math.sin(t * 2.4 + i * 1.9) * r * 0.2 + sway * p;
+          const hy = fy - fh * (0.7 + p * 1.15);
+          ctx.globalAlpha = alpha * (1 - p) * 0.85;
+          glowOrb(hx, hy, (4 + intensity * 2.4) * (1 - p * 0.6),
+            "rgba(255,250,214,0.98)", "rgba(255,170,70,0.6)", "rgba(255,110,40,0)");
         }
-        // 烛芯处一团稳定的暖焰核心
-        glowOrb(x + dir * r * 0.5, y - r * 0.7, (10 + intensity * 5),
-          "rgba(255,252,230,0.95)", "rgba(255,190,90,0.55)", "rgba(255,120,50,0)");
         ctx.globalAlpha = alpha;
         break;
       }
@@ -7414,11 +7605,24 @@ export class FishingGame {
       this.safeDraw(() => this.drawEscaping());
       this.safeDraw(() => this.drawSonar());
       if (this.dropTrail.length) this.safeDraw(() => this.drawDropTrail());
-      if (this.hook && ["casting", "dropping", "waiting", "bite", "tug", "landing"].includes(this.phase)) {
-        this.safeDraw(() => this.drawLineAndHook());
-      }
-      if ((this.phase === "bite" || this.phase === "tug" || this.phase === "landing") && this.hooked && this.hook) {
-        this.safeDraw(() => this.drawHookedFish());
+      // 咬钩阶段绘制顺序按生物类型分流：
+      // - 普通鱼（嘴咬钩）：线终点落在嘴尖，必须【先画鱼、后画线】才看得见线叼在嘴里；
+      //   若线先画，鱼身会把线的末段整段盖掉，看着像线停在头顶、中间空一截没咬住。
+      // - 抓钩生物（章鱼/乌贼/水母/人鱼等用身体而非嘴咬钩）：线终点在身体内部，
+      //   必须【先画线、后画生物】让身体盖住线，读作线没入生物体内；否则线画在脸上，
+      //   从两眼之间一直穿到触手，像把生物串起来，非常假。
+      // landing 出水时钩要重新露出压在生物前，两种类型都走先鱼后线，不在此列。
+      const bodyTuck = this.hookedGrabber() && (this.phase === "bite" || this.phase === "tug");
+      const biteActive = (this.phase === "bite" || this.phase === "tug" || this.phase === "landing")
+        && this.hooked && this.hook;
+      const lineActive = this.hook
+        && ["casting", "dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+      if (bodyTuck) {
+        if (lineActive) this.safeDraw(() => this.drawLineAndHook());
+        if (biteActive) this.safeDraw(() => this.drawHookedFish());
+      } else {
+        if (biteActive) this.safeDraw(() => this.drawHookedFish());
+        if (lineActive) this.safeDraw(() => this.drawLineAndHook());
       }
       // 不画右侧深度尺：尺上米数跟着钩飞快变化，但常驻生物钉在各自水层不动，
       // 两个信号互相矛盾（"深度一直在涨，鱼却停在原地"），直接去掉避免误会。
@@ -8355,6 +8559,10 @@ export class FishingGame {
           { phase: this.time * 18 + jump.seed, amount: 12 }, flip, jump.sourceFacing);
       } else if (style === "queen") {
         this.drawQueenSway(art, pose.x, pose.y, jump.width, this.time * 18 + jump.seed, flip, pose.angle);
+      } else if (isHighTier(jump.def.tier) && style === "fish") {
+        // 出水飞溅同样用整条行波，与水下/水族馆姿态语言一致。
+        this.drawMarineSwim(art, pose.x, pose.y, jump.width, this.time * 11 + jump.seed, flip,
+          swimArtFacing(jump.def), clamp(jump.width * 0.15, 14, 36), pose.angle);
       } else {
         this.drawFish(
           art, pose.x, pose.y, jump.width, pose.angle,
@@ -8909,6 +9117,7 @@ export class FishingGame {
     // headOnRight 指"咬钩贴图头朝哪边"：用游动贴图真实朝向，而非图鉴竖图朝向。
     // 鲸鲨图鉴朝左但游动贴图头在右，用错会让 drawMarineSwim 把摆幅打到头部。
     return { spec, art, width, height, mouth, grab, flip, tilt, headOnRight: swimArtFacing(def),
+      highTier: isHighTier(def.tier),
       tipX, tipY, cx: center.cx, cy: center.cy };
   }
 
@@ -8935,8 +9144,10 @@ export class FishingGame {
     } else if (spec.style === "soft") {
       this.drawSoftWag(art, cx, cy, width, angle, { phase, amount: wagAmount * 0.62 }, flip, pose.headOnRight);
     } else if (spec.style === "cephalopod") {
-      // 咬钩/收线：腕足锁死保持卷曲处贴住钩柄（grabLock），挣扎感由整体抖动 wagAmount 表达。
-      this.drawCephalopodSwim(art, cx, cy, width, phase, flip, angle, 1, pose.grab ? true : false);
+      // 咬钩/收线：只锁贴钩柄那条腕足（grabLock + grabX），其余腕足继续摆动，
+      // 挣扎感另由整体抖动 wagAmount 表达——既贴得住钩，又不会像整只冻住。
+      this.drawCephalopodSwim(art, cx, cy, width, phase, flip, angle, 1,
+        pose.grab ? true : false, pose.grab ? pose.grab.x : 0.5);
     } else if (spec.style === "jelly") {
       this.drawJelly(art, cx, cy, width, phase, flip, 1, false);
     } else if (spec.style === "crawl") {
@@ -8947,6 +9158,12 @@ export class FishingGame {
       this.drawQueenSway(art, cx, cy, width, phase, flip, angle);
     } else if (spec.style === "tentacle") {
       this.drawTentacleSwim(art, cx, cy, width, phase, flip, angle);
+    } else if (pose.highTier && spec.style === "fish") {
+      // 传说侧视大鱼（金帆鱼/珊瑚麒麟/幽蓝海鲲/星图鱼）与水族馆保持同一套行波：
+      // 512 方图鱼身只占中段，竖切片摆尾在钓鱼大图下同样显得死板。
+      // 咬钩挣扎时叠加 wagAmount，比巡游更用力。
+      this.drawMarineSwim(art, cx, cy, width, phase, flip,
+        pose.headOnRight !== false, clamp(width * 0.15 + wagAmount * 0.6, 14, 36), angle);
     } else if (spec.style === "drift") {
       this.drawFish(art, cx, cy, width, angle, { phase: 0, amount: 0 }, flip, pose.headOnRight);
     } else {
@@ -9367,12 +9584,57 @@ export class FishingGame {
     });
   }
 
-  /** 正面头足神话（北海巨妖/深渊恶魔）：脸锁定在右上，腕足随水流大幅舒展。 */
+  /**
+   * 正面头足神话（北海巨妖/深渊恶魔）：脸锁定在右上，多条腕足【各自独立节律】地扭动。
+   * 旧版借 drawHumanoidSwim 的统一步态，所有腕足共用同一个行波相位，
+   * 看起来只是整只随水流飘，触手没有"自己乱动"的感觉。
+   * 这里按贴图 u 方向把下半身切成 5~6 条腕足带，每条给独立相位/频率/摆幅，
+   * 且越到腕足尖(v→1)摆幅越大；脸/眼睛区域用高斯锁完全稳定。
+   * 位移场仍是 (u,v) 连续函数 + 共享顶点三角网格，相邻腕足带之间不会撕裂。
+   */
   drawTentacleSwim(art, cx, cy, width, phase, flip = false, angle = 0) {
-    this.drawHumanoidSwim(art, cx, cy, width, phase, {
-      flip, angle, amount: 16, headOnRight: true,
-      tail: false, hair: true, dress: true, bob: 3, pulse: 0.022,
-    });
+    const ctx = this.ctx;
+    const height = width * (art.height / art.width);
+    const cols = 10;
+    const rows = 7;
+    const smooth = (a, b, v) => {
+      const t = clamp((v - a) / (b - a), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    // 北海巨妖头在右上 (u≈0.72, v≈0.32)，脸/眼睛要锁死。
+    const headU = 0.72;
+    const headV = 0.32;
+    const points = [];
+    for (let j = 0; j <= rows; j += 1) {
+      const v = j / rows;
+      const row = [];
+      for (let i = 0; i <= cols; i += 1) {
+        const u = i / cols;
+        const faceDist = Math.hypot((u - headU) * 1.15, (v - headV) * 1.5);
+        const faceLock = smooth(0.08, 0.30, faceDist); // 0=脸(锁) 1=远离脸(可动)
+        // 腕足区：贴图下半部与左侧。离头部越远、越靠下，越属于自由腕足。
+        const armMask = faceLock * smooth(0.30, 0.58, v + (1 - u) * 0.2);
+        // 按 u 把腕足分成若干条，每条相位不同而连续（用 u*带数 的连续相位），
+        // 避免硬分段在边界跳变撕裂；再叠加一个低频错拍让节律不整齐。
+        const band = u * 4.2;
+        const ph = phase * (1.05 + Math.sin(band * 1.7) * 0.2) + band * 1.9
+          + Math.sin(phase * 0.43 + band) * 0.5;
+        const tip = armMask * (0.24 + v * 0.9);         // 尖端到根部渐强
+        const dx = Math.sin(ph) * tip * width * 0.050;  // 左右扭动
+        const dy = Math.cos(ph * 0.83 + 0.7) * tip * height * 0.044; // 上下卷曲
+        row.push({
+          x: -width / 2 + u * width + dx,
+          y: -height / 2 + v * height + dy,
+        });
+      }
+      points.push(row);
+    }
+    ctx.save();
+    ctx.translate(cx, cy + Math.sin(phase * 0.6) * height * 0.022);
+    ctx.rotate(angle || 0);
+    ctx.scale(flip ? -1 : 1, 1);
+    this.drawMeshTriangles(art, points, cols, rows, 0.016);
+    ctx.restore();
   }
 
   /**
@@ -9503,7 +9765,7 @@ export class FishingGame {
    *  3) 腕足 arm：v>0.5 根部不动、末端最大，向中轴轻微并拢 + 随水流轻摆（幅度收敛）。
    * 位移场是 (u,v) 连续函数 + 共享顶点三角网格，不会撕裂。
    */
-  drawCephalopodSwim(art, cx, cy, width, phase, flip = false, angle = 0, strength = 1, grabLock = false) {
+  drawCephalopodSwim(art, cx, cy, width, phase, flip = false, angle = 0, strength = 1, grabLock = false, grabX = 0.5) {
     const ctx = this.ctx;
     const height = width * (art.height / art.width);
     const cols = 12;
@@ -9516,11 +9778,11 @@ export class FishingGame {
     const power = clamp(Number.isFinite(strength) ? strength : 1, 0, 1.3);
     // 外套膜喷缩：全身同步，无 u/v 相位差。横向收缩时纵向略伸长，像吸满水再喷出。
     const breath = Math.sin(phase * 1.7);
-    const squeezeX = -breath * 0.038 * power;
-    const squeezeY = breath * 0.020 * power;
+    const squeezeX = -breath * 0.048 * power;
+    const squeezeY = breath * 0.026 * power;
     const anchorU = 0.5;
     const anchorV = 0.30; // 缩放锚点：头的几何中心（眼睛后方）
-    const armSway = Math.min(width, height) * 0.042 * power;
+    const armSway = Math.min(width, height) * 0.062 * power;
     const points = [];
     for (let j = 0; j <= rows; j += 1) {
       const v = j / rows;
@@ -9537,17 +9799,18 @@ export class FishingGame {
         // 2) 侧鳍波动：外套膜两侧上下轻扇，沿鳍弧线传相位，只影响鳍带。
         const side = Math.abs(u - anchorU) * 2;
         const fin = smooth(0.62, 0.96, side) * smooth(0.06, 0.16, v) * (1 - smooth(0.32, 0.44, v));
-        dy += Math.sin(phase * 2.4 - side * 2.0) * fin * height * 0.030 * power;
-        dx += Math.sign(u - anchorU) * Math.cos(phase * 2.4 - side * 2.0) * fin * width * 0.010 * power;
-        // 3) 腕足并拢 + 随流轻摆：根部不动、末端最大；向中轴微收成流线型。
+        dy += Math.sin(phase * 2.4 - side * 2.0) * fin * height * 0.034 * power;
+        dx += Math.sign(u - anchorU) * Math.cos(phase * 2.4 - side * 2.0) * fin * width * 0.012 * power;
+        // 3) 腕足并拢 + 随流摆动：根部不动、末端最大；向中轴微收成流线型。
         const gather = -Math.sign(u - anchorU) * Math.min(1, Math.abs(u - anchorU) * 2.4);
         const armPhase = phase * 1.5 - v * 1.2 + (u - anchorU) * 4.0;
-        // grabLock：咬钩定格时腕足位移全部归零，让贴图里量好的卷曲处严格停在锚点=钩柄上，
-        // 否则形变会把卷曲处挪走，看起来就是「腕足够不到钩柄」。外套膜呼吸仍保留。
-        if (!grabLock) {
-          dx += arm * (gather * width * 0.032 + Math.sin(armPhase) * armSway * (0.45 + 0.55 * tip));
-          dy += arm * Math.cos(armPhase * 0.85) * armSway * 0.55 * (0.4 + 0.6 * tip);
-        }
+        // grabLock：只锁【贴住钩柄的那条腕足】(grabX 附近)，其余腕足照常随流摆动。
+        // 旧版把全部腕足位移归零才导致咬钩时整只章鱼像死的；现在抓钩点仍严格锁定、
+        // 不会「够不到钩柄」，但其他腕足持续舒展摆动，整只生物就活了。
+        const hold = grabLock ? (1 - smooth(0.10, 0.30, Math.abs(u - grabX))) : 0;
+        const armFree = 1 - hold;
+        dx += arm * armFree * (gather * width * 0.032 + Math.sin(armPhase) * armSway * (0.45 + 0.55 * tip));
+        dy += arm * armFree * Math.cos(armPhase * 0.85) * armSway * 0.55 * (0.4 + 0.6 * tip);
         // 网格点用「相对贴图左上角」的 0..width/0..height，与 drawMeshTriangles 的
         // 约定一致（调用方已 translate(-w/2,-h/2)）；此处若再减 width/2 会让整只
         // 头足类偏移半个身位——咬钩时表现为腕足够不到钩柄。
@@ -9652,15 +9915,17 @@ export class FishingGame {
   }
 
   /**
-   * 神龙游动：侧视贴图水平、头在右、尾在左。沿身体做「从头传向尾」的正弦行波。
-   * 头端摆幅严格为 0（不再有基础抖动），身体中段与尾巴按 tail² 递增摆幅，
-   * 整体不再上下平移，靠波形本身推进——像蛇/龙在水里扭动，而不是纸片飘。
+   * 神龙游动：侧视贴图水平、头在右、尾在左。沿身体做「从头传向尾」的行波。
+   * 旧版只有单条正弦、摆幅被压到体宽 5.5%、头端 35% 完全锁死，看着像纸片飘。
+   * 新版用【主波 + 二次谐波】叠加出真正的 S 形蜿蜒：头端小幅引导（像在带路）、
+   * 躯干双弯、尾部大幅甩动，再叠体积呼吸与前探后收的推进感——整条龙在水里游。
    */
   drawDragonWave(art, cx, cy, width, flip, headAtRight, phase, maxAmp, angle = 0) {
     const ctx = this.ctx;
     const height = width * (art.height / art.width);
-    const cols = 18;
-    const rows = 4;
+    const cols = 24;
+    const rows = 6;
+    const ampCap = Math.min(maxAmp * 1.45, width * 0.135);
     const points = [];
     for (let j = 0; j <= rows; j += 1) {
       const v = j / rows;
@@ -9668,14 +9933,23 @@ export class FishingGame {
       for (let i = 0; i <= cols; i += 1) {
         const u = i / cols;                       // 0=贴图左 → 1=贴图右
         const tail = headAtRight ? 1 - u : u;     // 0=头 → 1=尾
-        // 东方龙的贴图本身就是盘绕的 S 形：整图再叠一条大幅正弦，会把龙头也拧成橡皮。
-        // 头端 35% 完全锁死，只有后半段随行波缓慢起伏；相位随尾部逐渐滞后，像躯干带动尾巴。
-        const body = clamp((tail - 0.35) / 0.65, 0, 1);
-        const amp = Math.pow(body, 1.35) * Math.min(maxAmp, width * 0.055);
-        const wave = Math.sin(phase * 0.62 - body * 3.4);
-        // 上下缘随同相位弯曲但幅度略小，龙身保持体积、舒展成 S 形，不像切片错位。
-        const edge = 1 - Math.abs(v - 0.5) * 0.32;
-        row.push({ x: u * width, y: v * height + wave * amp * edge });
+        // 头端 16% 近乎锁定（嘴要稳稳咬钩），躯干起逐步放大，尾端摆幅最大。
+        const body = clamp((tail - 0.16) / 0.84, 0, 1);
+        // 主波从头传向尾 + 次波制造第二个弯折，两条不同频率叠加成有生命的 S 形。
+        const main = Math.sin(phase * 0.92 - body * 4.4);
+        const sub = Math.sin(phase * 1.45 - body * 7.1) * 0.34;
+        const wave = main + sub;
+        const amp = Math.pow(body, 1.12) * ampCap;
+        // 头端引导：龙头自己也有小幅摆动，像在带路，不是被钉死的木雕。
+        const headLead = Math.sin(phase * 0.92 + 0.55) * ampCap * 0.11 * (1 - clamp(body / 0.26, 0, 1));
+        // 上下缘随同相位弯曲但幅度略小，保持体积；叠一点纵向呼吸，龙身在游动中起伏。
+        const edge = 1 - Math.pow(Math.abs(v - 0.5) * 2, 2) * 0.16;
+        const breathe = Math.cos(phase * 1.15 - body * 2.8) * body * 0.045;
+        const dy = wave * amp * edge + headLead + (v - 0.5) * height * breathe;
+        // 摆尾时略微前探后收，制造推进感；头端为 0 保证咬钩点稳定。
+        const dx = Math.abs(wave) * body * ampCap * 0.15
+          + Math.sin(phase * 0.7 - body * 2.2) * body * ampCap * 0.06;
+        row.push({ x: u * width + dx, y: v * height + dy });
       }
       points.push(row);
     }
@@ -9769,22 +10043,66 @@ export class FishingGame {
   }
 
   /**
-   * 海龟划水：用 8 张离线预生成的连续帧。
-   * 帧生成时只把鳍区域整体平移，龟壳/头完全不参与形变；
-   * 鳍保持原画完整边缘，不会像位移场那样在壳上穿出绿色块或在鳍根撕裂。
+   * 海龟划水：四鳍各自绕根部旋转的共享顶点网格形变。
+   *
+   * 旧版用 8 张离线帧，但鳍的位移只有几像素，在 62~132px 的展示尺寸下几乎看不出；
+   * 之前试图靠"加大整体俯仰/缩放"补救，结果玩家只看到身体在晃、脚不动。
+   * 现在改为：龟壳/头完全锁定，只让四只鳍绕各自根部大幅划水（对角鳍反相，
+   * 符合海龟交替划水的步态）。网格顶点共享，鳍边缘连续、不撕裂、不产生重采样毛边。
+   *
+   * 鳍参数基于 680×537 的游动贴图实测：root 为根部归一化坐标，dir 为鳍尖方向弧度，
+   * len 为有效长度占画布比例，amp 为最大旋转弧度。
    */
   drawTurtlePaddle(art, cx, cy, width, flip, phase, angle = 0) {
     const ctx = this.ctx;
-    const cycle = Math.PI * 2;
-    const frame = ((Math.floor((phase / cycle) * TURTLE_FRAME_COUNT) % TURTLE_FRAME_COUNT) + TURTLE_FRAME_COUNT) % TURTLE_FRAME_COUNT;
-    const frameArt = this.images[`swim_turtle_f${frame}`] || art;
-    const height = width * (frameArt.height / frameArt.width);
-    const stroke = Math.sin(phase);
+    const height = width * (art.height / art.width);
+    const cols = 22;
+    const rows = 16;
+    // 四鳍：左下长鳍/左后鳍一组、下前大鳍/右前鳍一组，对角反相交替划水。
+    const fins = [
+      { rx: 0.140, ry: 0.531, dir: 2.75, len: 0.11, amp: 0.52, off: 0 },
+      { rx: 0.176, ry: 0.652, dir: 2.37, len: 0.15, amp: 0.52, off: 0 },
+      { rx: 0.426, ry: 0.596, dir: 1.55, len: 0.28, amp: 0.48, off: Math.PI },
+      { rx: 0.618, ry: 0.642, dir: 1.12, len: 0.13, amp: 0.52, off: Math.PI },
+    ];
+    const points = [];
+    for (let j = 0; j <= rows; j += 1) {
+      const v = j / rows;
+      const row = [];
+      for (let i = 0; i <= cols; i += 1) {
+        const u = i / cols;
+        let px = u * width;
+        let py = v * height;
+        for (const f of fins) {
+          const dx = px - f.rx * width;
+          const dy = py - f.ry * height;
+          const dist = Math.hypot(dx, dy);
+          const len = f.len * Math.max(width, height);
+          if (dist > len * 1.35 || dist < 1) continue;
+          let da = Math.atan2(dy / height, dx / width) - f.dir;
+          da = ((da + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+          const dirW = Math.exp(-((da / 0.62) ** 2));
+          const r = dist / len;
+          const t = Math.max(0, Math.min(1, (r - 0.10) / 0.75));
+          const sw = t * t * (3 - 2 * t) * (1 - Math.max(0, Math.min(1, (r - 1.05) / 0.3)));
+          const w = dirW * sw;
+          if (w < 0.01) continue;
+          const rot = f.amp * Math.sin(phase + f.off) * w;
+          const c = Math.cos(rot);
+          const s = Math.sin(rot);
+          px = f.rx * width + dx * c - dy * s;
+          py = f.ry * height + dx * s + dy * c;
+        }
+        row.push({ x: px, y: py });
+      }
+      points.push(row);
+    }
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(angle + stroke * 0.014);
-    ctx.scale((flip ? -1 : 1) * (1 + stroke * 0.015), 1 / (1 + stroke * 0.015));
-    ctx.drawImage(frameArt, -width / 2, -height / 2, width, height);
+    ctx.rotate(angle);
+    ctx.scale(flip ? -1 : 1, 1);
+    ctx.translate(-width / 2, -height / 2);
+    this.drawMeshTriangles(art, points, cols, rows);
     ctx.restore();
   }
 
@@ -9881,6 +10199,10 @@ export class FishingGame {
     } else if (spec.style === "tentacle") {
       // 北海巨妖/深渊恶魔：脸稳定，多条腕足随水流舒展飘动。
       this.drawTentacleSwim(art, fish.x, fish.y, width, this.time * 2.6 + fish.phase, flip, 0);
+    } else if (isHighTier(fish.def.tier) && spec.style === "fish") {
+      // 与水族馆同一套整条 S 形行波，避免传说侧视大鱼在水下巡游时看着像静止插画。
+      this.drawMarineSwim(art, fish.x, fish.y, width, this.time * 3.4 + fish.phase, flip,
+        swimArtFacing(fish.def), clamp(width * 0.17, 14, 36));
     } else if (spec.style === "drift") {
       // 海星、贝壳、章鱼等轴对称生物：整体轻微呼吸式脉动 + 缓慢漂移，不切片摆尾。
       const pulse = Math.sin(this.time * 2.4 + fish.phase);
@@ -10181,10 +10503,24 @@ export class FishingGame {
     return (this.phase === "bite" || this.phase === "tug") && !!this.hooked;
   }
 
-  /** 藏钩时把鱼线延到生物嘴边；抓钩生物仍由手/触手拎着挂线环，线保持原终点。 */
+  /** 当前咬钩生物是否用身体而非嘴抓钩：这类要让线先画、生物后画，线末端没入体内。 */
+  hookedGrabber() {
+    return !!this.hooked && isGrabCreature(this.hooked.colorKey);
+  }
+
+  /** 藏钩时把鱼线延到生物真正咬住/抓住的位置，不能停在已被藏起的钩柄上。 */
   hiddenHookLineEnd(eye) {
     const pose = this.hookPose(this.hooked, this.hookedHeadRight ?? null);
-    return pose.grab ? { x: eye.x, y: eye.y - 2 } : { x: pose.tipX, y: pose.tipY };
+    // 普通鱼：嘴落在钩尖上，线延到钩尖。
+    if (!pose.grab) return { x: pose.tipX, y: pose.tipY };
+    // 水母：线末端探进半透明伞帽内一小段（伞帽占图高上 54%），配合"先线后水母"
+    // 的绘制顺序，伞裙会盖住线末端——读作线没入身体，而不是贴在伞盖外。
+    // 终点只探进伞帽偏上一小截，不落到触手中轴，避免线从顶端直穿整个伞盖。
+    if (pose.spec?.style === "jelly") {
+      return { x: pose.cx + pose.width * 0.10, y: pose.cy - pose.height * 0.26 };
+    }
+    // 人鱼/头足类：贴图里的手/腕足落在钩柄上，线停在钩柄。
+    return { x: eye.x, y: eye.y - 2 };
   }
 
   drawLineAndHook() {

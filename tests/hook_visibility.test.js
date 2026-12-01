@@ -20,7 +20,7 @@ function recordingCtx() {
   return { ctx, calls };
 }
 
-function drawHook({ tier = null, phase = "bite", grab = null, floatId = null } = {}) {
+function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, style = null } = {}) {
   const game = Object.create(FishingGame.prototype);
   const { ctx, calls } = recordingCtx();
   game.ctx = ctx;
@@ -32,7 +32,10 @@ function drawHook({ tier = null, phase = "bite", grab = null, floatId = null } =
   game.hookFacing = true;
   game.hookedHeadRight = true;
   game.hooked = tier ? { tier, colorKey: "small_a", faceRight: true } : null;
-  game.hookPose = () => ({ tipX: 250, tipY: 320, grab });
+  game.hookPose = () => ({
+    tipX: 250, tipY: 320, grab, spec: style ? { style } : null,
+    cx: 250, cy: 320, width: 100, height: 100,
+  });
   game.rodTip = () => ({ x: 120, y: 80 });
   game.drawHookBait = noop;
   game.view = "under";
@@ -89,6 +92,23 @@ test("抓钩生物藏钩后线留在手握的钩柄处，不甩到身体外", ()
   assert.equal(calls.hookImages, 0);
   for (const end of calls.lineEnds) {
     assert.deepEqual(end, { x: 300, y: 258 }, "手/触手握住钩柄，线终点保持原位");
+  }
+});
+
+test("水母藏钩后线末端探进半透明伞帽内，与人鱼钩柄终点区分", () => {
+  // 用户反馈：水母线停在钩柄是"贴着"身体不好看，要和水母重叠、没入伞盖里。
+  // 水母线终点落在伞帽内偏上（cx+0.1w, cy-0.26h），配合先线后水母的绘制顺序，
+  // 半透明伞裙盖住线末端；但只探进伞帽上侧一小截，不落到触手中轴 tipX/tipY，
+  // 否则线会从顶端直穿整个伞盖。
+  const jelly = drawHook({ tier: "myth", grab: { x: 0.5, y: 0.68 }, style: "jelly" });
+  assert.equal(jelly.hookImages, 0);
+  for (const end of jelly.lineEnds) {
+    assert.deepEqual(end, { x: 260, y: 294 }, "水母线末端探进伞帽内偏上，藏进身体");
+  }
+  // 人鱼/头足类的手仍握在钩柄上，线终点保持在钩柄，不被水母规则影响。
+  const humanoid = drawHook({ tier: "myth", grab: { x: 0.76, y: 0.55 }, style: "soft" });
+  for (const end of humanoid.lineEnds) {
+    assert.deepEqual(end, { x: 300, y: 258 }, "抓钩生物线终点仍在手握的钩柄处");
   }
 });
 
