@@ -20,13 +20,14 @@ function recordingCtx() {
   return { ctx, calls };
 }
 
-function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, style = null } = {}) {
+function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, style = null, aboveSurface = false } = {}) {
   const game = Object.create(FishingGame.prototype);
   const { ctx, calls } = recordingCtx();
   game.ctx = ctx;
   game.images = { hook: { width: 68, height: 96 } };
   game.save = floatId ? { skins: { equipped: { float: floatId } } } : {};
   game.phase = phase;
+  game.landing = phase === "landing" ? { aboveSurface } : null;
   game.time = 1.2;
   game.hook = { x: 300, y: 260, angle: 0 };
   game.hookFacing = true;
@@ -44,9 +45,10 @@ function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, st
   return calls;
 }
 
-test("所有稀有度咬钩上拉时都藏钩，出水后钩才亮相", () => {
+test("所有稀有度咬钩上拉时都藏钩，出水后才亮相", () => {
   // 传说/神话的抓钩生物若保留外露钩，钩身会垂到鱼体外下方，像「钩子漏出来」。
-  // 上拉途中一律藏钩；出水 landing 不藏，钩压在鱼嘴前亮相。
+  // 上拉途中（含 landing 的水下上升段）一律藏钩；真正出水 landing.aboveSurface
+  // 之后才让钩压在鱼嘴前亮相。
   for (const tier of ["small", "mid", "rare", "legend", "myth"]) {
     for (const phase of ["bite", "tug"]) {
       const game = Object.create(FishingGame.prototype);
@@ -55,12 +57,23 @@ test("所有稀有度咬钩上拉时都藏钩，出水后钩才亮相", () => {
       assert.equal(game.hookHiddenByBite(), true, `${tier} 在 ${phase} 阶段藏钩`);
     }
   }
-  for (const phase of ["idle", "casting", "waiting", "landing"]) {
+  for (const phase of ["idle", "casting", "waiting"]) {
     const game = Object.create(FishingGame.prototype);
     game.phase = phase;
     game.hooked = { tier: "myth" };
     assert.equal(game.hookHiddenByBite(), false, `${phase} 不触发藏钩`);
   }
+  const underwater = Object.create(FishingGame.prototype);
+  underwater.phase = "landing";
+  underwater.hooked = { tier: "small" };
+  underwater.landing = { aboveSurface: false };
+  assert.equal(underwater.hookHiddenByBite(), true, "landing 水下上升段继续藏钩");
+
+  const surfaced = Object.create(FishingGame.prototype);
+  surfaced.phase = "landing";
+  surfaced.hooked = { tier: "small" };
+  surfaced.landing = { aboveSurface: true };
+  assert.equal(surfaced.hookHiddenByBite(), false, "出水后再让钩亮相");
 });
 
 test("藏钩后鱼线落到鱼嘴，钩贴图不再绘制", () => {
@@ -72,12 +85,21 @@ test("藏钩后鱼线落到鱼嘴，钩贴图不再绘制", () => {
   }
 });
 
-test("出水阶段与空钩正常显示，线仍落在挂线环", () => {
+test("出水后钩重新亮相，水下 landing 上升段仍不画外露钩", () => {
   for (const tier of ["legend", "myth"]) {
-    const calls = drawHook({ tier, phase: "landing" });
-    assert.equal(calls.hookImages, 1, `${tier} 出水阶段仍画钩`);
+    const calls = drawHook({ tier, phase: "landing", aboveSurface: true });
+    assert.equal(calls.hookImages, 1, `${tier} 出水后仍画钩`);
     for (const end of calls.lineEnds) {
       assert.deepEqual(end, { x: 300, y: 258 }, "高档位保持原有线终点");
+    }
+  }
+  // 用户截图：阳光浅滩上鱼提示已弹出、鱼还在水下上升，钩却整枚压在贝壳脸上。
+  // 现在水下 landing 与 bite/tug 一样藏钩，线落到嘴尖，钩只在出水后亮相。
+  for (const tier of ["small", "rare", "legend", "myth"]) {
+    const rising = drawHook({ tier, phase: "landing", aboveSurface: false });
+    assert.equal(rising.hookImages, 0, `${tier} 水下上升段不画钩`);
+    for (const end of rising.lineEnds) {
+      assert.deepEqual(end, { x: 250, y: 320 }, "线延到鱼嘴而不是停在露出的钩环处");
     }
   }
   const empty = drawHook({ tier: null, phase: "waiting" });

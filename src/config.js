@@ -250,7 +250,7 @@ export function effectiveWeight(fish, progress) {
 
 /**
  * 从当前关卡所属海域按权重抽一条生物。
- * bonus 来自装备加成：只会改变本海域内稀有/中型鱼的相对权重，绝不跨海域串味。
+ * bonus 来自装备与鱼饵加成：只会改变本海域内稀有/中型/小型鱼的相对权重，绝不跨海域串味。
  */
 export function pickFish(level, bonus = {}) {
   const def = levelDef(level);
@@ -259,12 +259,14 @@ export function pickFish(level, bonus = {}) {
   const legendBonus = Math.max(0, Number(bonus.legendBonus) || 0);
   const mythBonus = Math.max(0, Number(bonus.mythBonus) || 0);
   const midBonus = Math.max(0, Number(bonus.midBonus) || 0);
+  const smallBonus = Math.max(0, Number(bonus.smallBonus) || 0);
   const weights = pool.map((fish) => {
     let weight = effectiveWeight(fish, def.progress);
     if (fish.tier === "rare") weight *= 1 + rareBonus;
     else if (fish.tier === "legend") weight *= 1 + rareBonus + legendBonus;
     else if (fish.tier === "myth") weight *= 1 + rareBonus + mythBonus;
     else if (fish.tier === "mid") weight *= 1 + midBonus;
+    else if (fish.tier === "small") weight *= 1 + smallBonus;
     return weight;
   });
   return pool[pickIndex(weights)];
@@ -350,11 +352,15 @@ export const TEXTURE_FILES = {
   houseboat: "res/textures/bg/houseboat.png", // 水面环视中景楼船：绑定全景方位，只在特定角度进入视野
   angler: "res/textures/bg/angler.png", // 水面环视固定在前景的钓鱼人+小船（透明抠图）
   bg_home_design: "res/textures/bg/bg_home_design.jpg",
+  bg_home_clean: "res/textures/bg/bg_home_clean.jpg", // 抹掉烘焙旧卡后的干净首页底图
+  bg_home_v2: "res/textures/bg/bg_home_v2.jpg", // 重做首页：浅蓝透玻璃双卡+金钩红饵logo，代码只写动态文字
   panel_popup: "res/textures/ui/panel_popup.jpg",
   home_coin_patch: "res/textures/ui/home_coin_patch.png",
   home_coin_logo: "res/textures/ui/home_coin_logo.png",
   home_level_patch: "res/textures/ui/home_level_patch.png",
   home_farm_patch: "res/textures/ui/home_farm_patch.png",
+  home_card_level: "res/textures/ui/home_card_level.png", // 宽卡：关卡卡（带左右箭头），中部留白写动态文字
+  home_card_bait: "res/textures/ui/home_card_bait.png", // 窄卡：出钓饵卡（无箭头），中部留白写动态文字
   home_orb_ring: "res/textures/ui/home_orb_ring.png",
   aquarium_keeper: "res/textures/ui/aquarium_keeper.png",
   hook: "res/textures/item/hook.png",

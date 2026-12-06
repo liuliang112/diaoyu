@@ -239,9 +239,10 @@ test("常驻密度与稀客频率下调，小鱼群/捕食仍常见", () => {
   assert.ok(ECOLOGY.visitorCooldown.rare[0] >= 20, "稀有访客冷却应明显拉长");
   assert.ok(ECOLOGY.shoalInterval[0] >= 8, "小鱼群间隔拉开，避免同屏堆好几波");
   assert.ok(ECOLOGY.shoalPredationChance >= 0.7, "多数小鱼群应引来捕食者");
-  // 水下不再按世界带放大成十来条：沿途每层 4 条，停稳的目标层补到 6 条。
-  assert.ok(gameSrc.includes("want = settled ? [6, 6, 6][layer] ?? 6 : [4, 4, 4][layer] ?? 4"),
-    "水下常驻密度按沿途/目标层分别配置");
+  // 水下不再按世界带放大成十来条：无饵时沿途 4 条、停稳 6 条；
+  // 现在以鱼群基数为起点换算，鱼饵加的鱼才不会被写死的 4/6 吃掉。
+  assert.ok(gameSrc.includes("want = Math.max(2, Math.min(base + (settled ? -3 : -5), 14))"),
+    "水下常驻密度按沿途/目标层换算，且保留鱼饵加成");
   assert.ok(gameSrc.includes("this.legendCooldown = rand(20, 34)"), "首次登场留足间隔");
 });
 

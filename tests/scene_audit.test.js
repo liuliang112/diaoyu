@@ -6,6 +6,8 @@ import sharp from "sharp";
 import { FISH, TEXTURE_FILES } from "../src/config.js";
 import { HOOK_EYE, HOOK_TIP, anglerForeground, grabAnchor, isDirectionalSwimmer, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
 import { FishingGame } from "../src/game.js";
+import { ITEM_DEFS, emptyProgress } from "../src/progression.js";
+import { ITEM_ODDS } from "../src/odds.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ART = { width: 400, height: 260 };
@@ -436,6 +438,7 @@ test("首页是静态主界面：环视 lookX/lookY 不平移设计稿，人物�
   game.save = { selected: 0, coins: 0 };
   game.drawJumps = noop; game.drawHomeLiveValues = noop;
   game.drawHomeMapButton = noop; game.drawHomeHotspots = noop; game.drawHomeSettings = noop;
+  game.drawHomeBaitPicker = noop;
   game.lookX = 0; game.lookY = 0;
   game.drawHome();
   const base = draws[0].slice(0, 2);
@@ -865,6 +868,8 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
   assert.ok(!shop.includes('id: "odds"'), "概率页签已移除");
   assert.ok(shop.includes('const hints = {'), "每页共用固定说明行");
   assert.ok(shop.includes('gear: "升级加数值；换配色请到「外观」页"'), "鱼具说明文案保留");
+  assert.ok(shop.includes('item: "买下即永久拥有，出海默认用最近买的；点「使用」切换"'), "鱼饵说明与买断制入口一致");
+  assert.ok(!shop.includes("买好后从海面左侧鱼饵栏释放"), "不再指向已经删掉的五饵栏");
   assert.ok(shop.includes("this.shopOddsLogo(logoX, viewY, logoW, 24, this.shopOddsOpen)"),
     "概率 Logo 落在说明行最右侧");
   assert.ok(shop.includes("this.drawOddsBubble(viewY + 28, logoX + logoW / 2)"),
@@ -945,6 +950,88 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
     "咬钩率与鱼群数量仍在冒泡里");
 });
 
+test("首页恢复原始设计图：金币胶囊与关卡卡同行，没有鱼饵卡/选饵弹窗", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const home = src.slice(src.indexOf("  drawHome() {"), src.indexOf("  homePoint("));
+  assert.ok(home.includes("this.images.bg_home_design"), "首页用原始设计图");
+  assert.ok(!home.includes("drawHomeCoinTop") && !home.includes("drawHomeBaitPicker"),
+    "金币不单独移到顶部，首页没有鱼饵卡");
+  assert.ok(home.includes("this.drawJumps()") && home.includes("this.drawHomeLiveValues()"),
+    "原始首页的跳鱼与动态文案链路保留");
+  const live = src.slice(src.indexOf("  drawHomeLiveValues() {"), src.indexOf("  drawMovieCoin("));
+  assert.ok(live.includes("home_coin_patch") && live.includes("home_level_patch"),
+    "金币胶囊与关卡卡走原始贴图补丁写动态文字");
+  assert.ok(live.includes("homePoint(238, 402)") && live.includes("homePoint(548, 398)"),
+    "金币卡在左、关卡卡在右，同一行");
+  assert.ok(!src.includes('this.hit("home-bait"'), "首页没有选饵热区");
+  assert.ok(!src.includes("  drawBaitPickPopup() {"), "选饵弹窗已移除");
+  const fresh = emptyProgress();
+  assert.ok(fresh.items.redworm >= 1 && fresh.equippedBait === "redworm",
+    "新玩家默认永久拥有红虫");
+});
+
+test("钓鱼界面只留诱鱼剂按钮：鱼饵买断与切换都在商店", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const hudStart = src.indexOf("  drawHud() {");
+  const hud = src.slice(hudStart, src.indexOf("\n  }\n", hudStart));
+  assert.ok(hudStart > 0 && hud.includes("drawAttractDock"), "HUD 保留诱鱼剂按钮");
+  assert.ok(!hud.includes("drawItemDock") && !hud.includes("drawItemStatus"),
+    "五枚鱼饵栏和状态条不再占屏");
+  const shop = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
+  assert.ok(shop.includes("bait-equip-") && shop.includes("使用中 · 出海默认"),
+    "商店保留买断状态与切换按钮");
+  assert.ok(shop.includes("永久拥有") && shop.includes("买下即永久拥有"),
+    "商店明确说明买断语义");
+});
+
+test("装备的鱼饵在抛竿时自动挂上，一局只挂一次且不消耗", () => {
+  const g = Object.create(FishingGame.prototype);
+  g.save = { ...emptyProgress(), items: { redworm: 1 }, equippedBait: "redworm" };
+  g.itemT = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, 0]));
+  g.baitUsedThisRun = false;
+  g.phase = "casting";
+  g.popup = null;
+  g.addSchool = noop;
+  g.persist = noop;
+  const toasts = [];
+  g.showToast = (msg, kind) => toasts.push({ msg, kind });
+  g.autoUseBait();
+  assert.equal(g.save.items.redworm, 1, "买断制不扣库存");
+  assert.ok(toasts.some((t) => t.msg.includes("红虫活饵已挂上")), "自动挂饵给一句短提示");
+  assert.equal(g.save.equippedBait, "redworm", "装备不会被清空");
+  assert.equal(g.itemT.redworm, ITEM_ODDS.redworm.duration, "效果沿用配置时长");
+  assert.equal(g.baitUsedThisRun, true, "同一局不会重复挂");
+
+  g.itemT.redworm = 0;
+  g.save.items.redworm = 1;
+  g.save.equippedBait = "redworm";
+  g.autoUseBait();
+  assert.equal(g.baitUsedThisRun, true, "一局内仍只挂一次");
+});
+
+test("诱鱼剂买断后跟随抛竿自动生效，局内按钮可随时重撒且不消耗", () => {
+  const g = Object.create(FishingGame.prototype);
+  g.save = { ...emptyProgress(), items: { attract: 1 }, equippedBait: "attract" };
+  g.itemT = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, 0]));
+  g.baitUsedThisRun = false;
+  g.phase = "waiting";
+  g.popup = null;
+  g.addSchool = noop;
+  g.persist = noop;
+  g.showToast = noop;
+  g.setReaction = noop;
+
+  g.autoUseBait();
+  assert.equal(g.save.items.attract, 1, "买断制不消耗");
+  assert.equal(g.baitUsedThisRun, true, "和别的饵一样抛竿自动挂上");
+  assert.equal(g.itemT.attract, ITEM_ODDS.attract.duration, "按配置时长生效");
+
+  g.itemT.attract = 0;
+  g.useAttract();
+  assert.equal(g.save.items.attract, 1, "局内重撒也不扣库存");
+  assert.equal(g.itemT.attract, ITEM_ODDS.attract.duration, "重撒按原时长生效");
+});
+
 test("抽鱼运行时与概率页共用同一套分档稀有加成", () => {
   const config = fs.readFileSync(path.join(ROOT, "src", "config.js"), "utf8");
   const odds = fs.readFileSync(path.join(ROOT, "src", "odds.js"), "utf8");
@@ -954,6 +1041,8 @@ test("抽鱼运行时与概率页共用同一套分档稀有加成", () => {
     assert.ok(src.includes('fish.tier === "rare"'), "稀有权重单独计算");
     assert.ok(src.includes('fish.tier === "legend"'), "传说权重单独计算");
     assert.ok(src.includes('fish.tier === "myth"'), "神话权重单独计算");
+    assert.ok(src.includes('fish.tier === "small"') && src.includes("smallBonus"),
+      "小鱼加成在真实抽鱼与概率页两边都生效");
     assert.ok(src.includes("legendBonus") && src.includes("mythBonus"), "传说/神话专属加成同步生效");
   }
 });

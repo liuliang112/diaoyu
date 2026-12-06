@@ -61,6 +61,7 @@ import {
   buySkin,
   buyTankBg,
   claimReward,
+  equipItem,
   equippedSkin,
   gearCost,
   GEAR_MAX_LEVEL,
@@ -82,6 +83,12 @@ const CAST_DUR = 1.5; // 抛竿动画时长，蓄力+大幅度挥出+收势
 // 只能靠换层时的额外退场位移把它们"猛地拽走"——那就是"消失时机不对"的根因。
 const FISH_PARALLAX = 2.0;
 const FISH_EXIT_MARGIN = 180;   // 出屏判定余量，留出一个生物体宽再回收
+// 分层鱼的横向铺开跨度（按屏宽倍数）。配合 spreadSlot()，首尾鱼中心正好
+// 落在左右屏幕边缘，鱼群横向铺满【完整一屏宽】；普通鱼才撒满整条世界带。
+const FISH_X_SPREAD = 1.0;
+// 均匀槽位：n 条鱼从第 0 条到第 n-1 条精确对应 [0, 1]，首尾正好贴左右屏缘。
+// 早期用 (i+0.5)/n 会让 n 条鱼只占 (n-1)/n 屏宽，边缘永远留一条空档。
+const spreadSlot = (i, n) => (n > 1 ? i / (n - 1) : 0.5);
 const SAVE_KEY = "huanle_haidiao_v1";
 const SCALE = W / 750;
 // 水下环视的"世界带"宽度：比一屏宽，鱼群分布在整条带上，转头才看得到不同方向的鱼。
@@ -172,9 +179,9 @@ export class FishingGame {
     this.shopOddsOpen = false; // 商店说明行右侧概率 Logo 的冒泡提示是否展开
     this.farmScroll = 0;
     this.farmFish = 0;
-    this.attractT = 0;
-    this.sonarT = 0;
-    this.itemBurst = null; // 道具释放瞬间的涟漪特效
+    // 每种鱼饵独立倒计时；新增鱼饵时只改 ITEM_DEFS，生效链路自动跟上。
+    this.itemT = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, 0]));
+    this.baitUsedThisRun = false; // 一局只自动挂一次商店装备的鱼饵
     this.down = null;
     this.dragged = false;
     this.phase = "idle";
@@ -615,11 +622,8 @@ export class FishingGame {
       this.reaction.life -= dt;
       if (this.reaction.life <= 0) this.reaction = null;
     }
-    if (this.attractT > 0) this.attractT = Math.max(0, this.attractT - dt);
-    if (this.sonarT > 0) this.sonarT = Math.max(0, this.sonarT - dt);
-    if (this.itemBurst) {
-      this.itemBurst.t += dt;
-      if (this.itemBurst.t > 0.9) this.itemBurst = null;
+    for (const id of Object.keys(this.itemT || {})) {
+      if (this.itemT[id] > 0) this.itemT[id] = Math.max(0, this.itemT[id] - dt);
     }
     this.updateJumps(dt);
     if (this.popupDelay > 0) this.popupDelay = Math.max(0, this.popupDelay - dt);
@@ -692,6 +696,7 @@ export class FishingGame {
     else if (this.phase === "waiting") this.updateWait(dt);
     else if (this.phase === "bite") this.updateBite(dt);
     else if (this.phase === "tug") this.updateTug(dt);
+    else if (this.phase === "reeling") this.updateReelBack(dt);
     else if (this.phase === "landing") this.updateLanding(dt);
   }
 
@@ -822,6 +827,17 @@ export class FishingGame {
             // 朝向与槽位一致时把鱼头转过来，避免倒着游回视野。
             if (Math.abs(glide) > 0.01) fish.dir = Math.sign(delta);
           }
+        } else if (fish.patrolAnchor != null) {
+          // 停钩/咬钩的常驻鱼守住各自槽位：围绕锚点做缓慢的小幅巡游，
+          // 不再清空槽位后单方向漂走（那条路会让鱼在等待期挤回画面中间）。
+          // 幅度控制在相邻槽位间距的 1/3 内，鱼看着在游但整体分布始终均匀。
+          const sway = Math.sin(this.time * 0.6 + fish.phase) * (fish.patrolSpan ?? W * 0.15);
+          const target = fish.patrolAnchor + sway;
+          let delta = (target - fish.worldX + LOOK_WORLD_W) % LOOK_WORLD_W;
+          if (delta > LOOK_WORLD_W / 2) delta -= LOOK_WORLD_W;
+          const glide = Math.sign(delta) * Math.min(Math.abs(delta), speed * 0.6 * dt);
+          step = glide;
+          if (Math.abs(glide) > 0.01) fish.dir = Math.sign(delta);
         }
         fish.worldX = (fish.worldX + step + LOOK_WORLD_W) % LOOK_WORLD_W;
         fish.x = this.lookScreenX(fish.worldX);
@@ -911,14 +927,15 @@ export class FishingGame {
         this.fish.push(fish);
         fresh.push(fish);
       }
-      // 新补的分层鱼必须横向错开：连续补鱼若落在同一 worldX 就竖着叠成一列
-      // （用户截图四只鮟鱇叠在右侧）。用视野内均匀槽位重排新鱼，只动 worldX；
-      // fromEdge 鱼的纵向正从屏外平滑游入，碰它就会打断入场过渡。
-      if (fresh.length) {
+      // 一次性补多条（镜头归零整群重铺）时用整屏均匀槽位重排，避免落在同一 worldX
+      // 竖着叠成一列。但一换一补的【单条】绝不能套槽位：spreadSlot(0,1)=0.5 会把
+      // 每条新鱼都钉在相机正中央，连续补鱼就全挤屏幕中间（用户截图"上升还是居中"）。
+      // makeFish 对 enterEdge/fromEdge 已按 rand(-W*0.5, W*0.5) 撒好横向位置，单条时保留它。
+      if (fresh.length > 1) {
         const camX = this.lookCamX();
         fresh.forEach((fish, i) => {
-          const slot = (i + 0.5) / fresh.length;
-          const worldX = (camX + (slot - 0.5) * W * 0.66 + LOOK_WORLD_W) % LOOK_WORLD_W;
+          const slot = spreadSlot(i, fresh.length);
+          const worldX = (camX + (slot - 0.5) * W * FISH_X_SPREAD + LOOK_WORLD_W) % LOOK_WORLD_W;
           fish.worldX = worldX;
           fish.x = this.lookScreenX(worldX);
         });
@@ -1304,7 +1321,7 @@ export class FishingGame {
     this.descentMotes = this.descentMotes.filter((mote) => mote.y > -50 && mote.y < this.H + 90);
     // 镜头位移在下沉/等待/咬钩期间保持，回到水面或空竿收尾后平滑归零。
     // 不能阶段一变就清零——那会让背景和鱼群瞬间往下跳回原位。
-    const hold = ["dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+    const hold = ["dropping", "waiting", "bite", "tug", "reeling", "landing"].includes(this.phase);
     if (!hold && this.descentCam > 0) {
       const was = this.descentCam;
       this.descentCam = Math.max(0, this.descentCam - dt * 160);
@@ -1596,7 +1613,7 @@ export class FishingGame {
     if (this.waitT >= this.waitLimit) {
       // 水下空钩等太久也要有安慰反馈：气泡尖指向钩，告诉玩家这是正常的等待落空。
       this.setReaction("sad", "鱼没上钩…再抛一次试试！", 2.4);
-      this.afterFishGone();
+      this.beginReelBack();
     }
   }
 
@@ -1621,7 +1638,7 @@ export class FishingGame {
     this.biteT = this.biteMax;
     // 咬钩后诱鱼粉立刻收尾：不能让绿光+闪粉继续盖在咬钩生物脸上，
     // 那层光晕画在鱼之上，会把龙虾/水母这类生物的身体糊成一团。
-    if (this.attractT > 0) this.attractT = Math.min(this.attractT, 0.32);
+    if ((this.itemT?.attract ?? 0) > 0) this.itemT.attract = Math.min(this.itemT.attract, 0.32);
     this.flash = 0.22;
     this.ripple = { x: this.hook.x, y: this.hook.y, age: 0 };
     this.setReaction("surprise", "有鱼咬钩！", 1.5);
@@ -1637,7 +1654,7 @@ export class FishingGame {
     platform.vibrate("light");
     // 同一件事（鱼跑了）只用一个提示：角色头顶气泡说清楚结果，不再叠一条红色横幅。
     this.setReaction("sad", "鱼溜走了…别灰心，下一条！", 2.8);
-    this.afterFishGone();
+    this.beginReelBack();
   }
 
   beginTug() {
@@ -1741,7 +1758,7 @@ export class FishingGame {
       const unhooked = this.tug.result === "unhook";
       // 同样只保留气泡一个提示，文案里直接说明是脱钩还是松太久。
       this.setReaction("sad", unhooked ? "脱钩了…别灰心，下一条！" : "松太久鱼跑了…下一条！", 2.8);
-      this.afterFishGone();
+      this.beginReelBack();
     }
   }
 
@@ -1872,13 +1889,69 @@ export class FishingGame {
   }
 
   /**
+   * 失败收尾第一步：把空钩沿原下潜路线收回水面，到顶再切回有船视角进入待抛。
+   * 旧版直接 afterFishGone() 瞬间清空钩和线，玩家看到的就是"最后一秒画面硬切成空海底"。
+   * 鱼在收钩开始时就松口逃走——逃跑动画与空钩回收并行，读作"鱼跑了、钩收回"。
+   */
+  beginReelBack(message, kind = "info") {
+    if (message) this.showToast(message, kind);
+    if (!this.hook) {
+      this.afterFishGone();
+      return;
+    }
+    this.startEscape();
+    const surfaceY = this.waterTop() - 16;
+    this.reelBack = {
+      t: 0,
+      dur: clamp((this.hook.y - surfaceY) / (this.H || 760) * 0.55, 0.45, 0.95),
+      fromY: this.hook.y,
+      fromCam: Math.max(0, this.descentCam || 0),
+    };
+    this.phase = "reeling";
+    this.autoCastT = 0;
+    this.holding = false;
+    this.tug = null;
+    this.approachFish = null;
+    // 收钩途中不再触发咬钩，否则会出现"钩正在收回又被咬住"的错乱。
+    this.willBite = false;
+    this.biteAt = Infinity;
+  }
+
+  /** 空钩回收推进：钩与镜头沿原路退回水面，到顶切回水面有船视角，再真正收尾。 */
+  updateReelBack(dt) {
+    const r = this.reelBack;
+    if (!r || !this.hook) {
+      this.reelBack = null;
+      this.afterFishGone(undefined, "info", false);
+      return;
+    }
+    r.t += dt;
+    const p = clamp(r.t / r.dur, 0, 1);
+    const eased = smoothCruise(p);
+    const surfaceY = this.waterTop() - 16;
+    this.hook.y = lerp(r.fromY, surfaceY, eased);
+    this.hook.angle = Math.sin(this.time * 6) * 0.05;
+    // 镜头沿原下潜路线倒退，鱼群按视差反向穿屏，与收线/出水完全同一套。
+    this.descentCam = Math.max(0, r.fromCam * (1 - eased));
+    if (p >= 1) {
+      this.hook.y = surfaceY;
+      this.descentCam = 0;
+      this.reelBack = null;
+      if (this.view === "under") this.setView("above", true, true);
+      // 逃跑鱼已在 beginReelBack 启动，收尾只清状态，不要二次生成一条。
+      this.afterFishGone(undefined, "info", false);
+    }
+  }
+
+  /**
    * 鱼走了：不扣金币，短暂停顿后自动重新抛钩。
    * 脱钩的这一条不会凭空消失——先把它变成一条"逃跑鱼"，从钩尖处惊慌加速游出画面，
    * 玩家能清楚看到是「跑了」而不是「消失了」。逃跑鱼独立于鱼群，游出边界后自动清除。
    */
-  afterFishGone(message, kind = "info") {
+  afterFishGone(message, kind = "info", withEscape = true) {
     if (message) this.showToast(message, kind);
-    this.startEscape();
+    // 收钩动画路径里逃跑鱼已在 beginReelBack 启动，收钩结束时不要二次触发。
+    if (withEscape) this.startEscape();
     this.popup = null;
     this.phase = "idle";
     this.autoCastT = 0;
@@ -2069,6 +2142,7 @@ export class FishingGame {
       if (id === "settings") {
         this.popup = { type: "settings", age: 0 };
         playClick();
+        playClick();
       } else if (id === "start") this.enterSea();
       else if (id === "map") {
         this.mapSea = levelDef(this.save.selected).sea;
@@ -2186,8 +2260,8 @@ export class FishingGame {
       return;
     }
     if (this.phase === "result") return;
-    if (id === "item-attract" || id === "item-sonar") {
-      this.useSeaItem(id === "item-attract" ? "attract" : "sonar");
+    if (id === "attract-use") {
+      this.useAttract();
       return;
     }
     if (id === "cast") {
@@ -2212,6 +2286,11 @@ export class FishingGame {
     }
     if (id === "shop-odds-close") {
       this.shopOddsOpen = false;
+      return;
+    }
+    // 鱼饵在商店内切换，局内不再出现鱼饵按钮。
+    if (id.startsWith("bait-equip-")) {
+      this.applyResult(equipItem(this.save, id.slice(11)));
       return;
     }
     if (id === "shop-back" || id === "back") {
@@ -2240,10 +2319,7 @@ export class FishingGame {
   commitShopAction(id) {
     let result = null;
     if (id.startsWith("gear-")) result = buyGear(this.save, id.slice(5));
-    else if (id.startsWith("item-")) {
-      result = buyItem(this.save, id.slice(5));
-      if (result?.ok) result = { ...result, msg: `${result.msg}，钓鱼时点左侧道具按钮释放` };
-    }
+    else if (id.startsWith("item-")) result = buyItem(this.save, id.slice(5));
     else if (id.startsWith("skin-")) {
       const [set, skin] = id.slice(5).split(":");
       result = buySkin(this.save, set, skin);
@@ -2265,41 +2341,51 @@ export class FishingGame {
     playClick();
   }
 
-  /** 出海时不自动消耗道具：由玩家在海面左侧道具栏自行选择释放时机。 */
-  hintItems() {
-    const any = ITEM_DEFS.some((def) => (this.save.items[def.id] || 0) > 0);
-    if (any) this.showToast("道具已备好 · 点左侧按钮随时释放");
+  /**
+   * 抛竿时自动挂上商店里"使用"的鱼饵。买断制：鱼饵永久拥有、不再消耗，
+   * 每局都按当前默认饵生效（效果仍由 ITEM_ODDS + activeItems() 统一判定）。
+   */
+  autoUseBait() {
+    if (this.baitUsedThisRun) return;
+    const id = this.save?.equippedBait;
+    if (!id || !(this.save.items?.[id] > 0)) return;
+    if (!this.activateBait(id)) return;
+    this.baitUsedThisRun = true;
+    const def = ITEM_DEFS.find((item) => item.id === id);
+    if (def) this.showToast(`${def.name}已挂上 · ${def.short}生效中`, "success");
   }
 
-  /** 局内释放道具：诱鱼剂加鱼群与咬钩，声呐标记最大的那条，并播放释放特效。 */
-  useSeaItem(id) {
-    if (this.popup || this.phase === "tug" || this.phase === "landing" || this.phase === "result") return;
-    const active = id === "attract" ? this.attractT > 0 : this.sonarT > 0;
-    if (active) {
-      this.showToast("道具还在生效中", "warn");
-      return;
-    }
-    const result = useItem(this.save, id);
-    if (!result.ok) {
-      this.showToast(result.msg, "warn");
+  /** 点局内诱鱼剂按钮：买断后随时可撒，不再有"用完"的概念。 */
+  useAttract() {
+    if ((this.itemT?.attract ?? 0) > 0) {
+      this.showToast("诱鱼剂还在生效中", "warn");
       playClick();
       return;
     }
-    if (id === "attract") {
-      this.attractT = ITEM_ODDS.attract.duration;
-      this.addSchool(ITEM_ODDS.attract.fishAdd);
-      // 等待中补一次选鱼，让新游进来的鱼也会游向鱼钩。
-      if (this.phase === "waiting" && this.hook) this.beginWait();
-      this.showToast("诱鱼剂生效：鱼群变多，传说/神话更易上钩！", "success");
-    } else {
-      this.sonarT = ITEM_ODDS.sonar.duration;
-      this.showToast("声呐开启：最大的鱼已被标记", "success");
+    if (!this.activateBait("attract")) {
+      this.showToast("还没买诱鱼剂，去商店买", "warn");
+      playClick();
+      return;
     }
-    // 释放瞬间的全屏涟漪特效：从道具栏位置扩散开，明确"我点了、生效了"。
-    this.itemBurst = { id, t: 0, x: 30, y: this.safeTop() + 196 + (id === "sonar" ? 50 : 0) };
-    this.setReaction("happy", id === "attract" ? "撒把晶莹诱鱼粉！" : "开声呐，找大鱼！", 1.6);
-    this.persist();
+    const def = ITEM_DEFS.find((item) => item.id === "attract");
+    this.showToast(def.toast, "success");
+    this.setReaction("happy", def.reaction, 1.6);
     playClick();
+  }
+
+  /** 鱼饵已买断、不消耗库存；这里只启动本局效果倒计时。 */
+  activateBait(id) {
+    const def = ITEM_DEFS.find((item) => item.id === id);
+    if (!def || this.popup || ["tug", "landing", "result"].includes(this.phase)) return false;
+    if (!this.itemT) this.itemT = Object.fromEntries(ITEM_DEFS.map((item) => [item.id, 0]));
+    if (this.itemT[id] > 0) return false;
+    const result = useItem(this.save, id);
+    if (!result.ok) return false;
+    this.itemT[id] = ITEM_ODDS[id].duration;
+    const add = ITEM_ODDS[id].fishAdd;
+    if (add > 0) this.addSchool(add);
+    this.persist();
+    return true;
   }
 
   cast(x, y) {
@@ -2324,6 +2410,7 @@ export class FishingGame {
     // 从哪边来的生物要自己游到与钩匹配的入钩角度，而不是钩子突然翻面迁就它。
     this.hookFacing = true;
     this.phase = "casting";
+    this.autoUseBait();
     playClick();
   }
 
@@ -2358,7 +2445,6 @@ export class FishingGame {
     this.lookY = 0;
     this.persist();
     this.beginLevel(false);
-    this.hintItems();
     this.phase = "intro";
     this.introT = 0;
     this.castAnim = CAST_DUR;
@@ -2400,9 +2486,8 @@ export class FishingGame {
     this.snapFx = null;
     this.rodBroken = false;
     this.lastRodCut = null;
-    this.attractT = 0;
-    this.sonarT = 0;
-    this.itemBurst = null;
+    for (const id of Object.keys(this.itemT || {})) this.itemT[id] = 0;
+    this.baitUsedThisRun = false;
     // 切换关卡/海域后清掉上一片海的鱼跃，避免旧场景生物留在空中几秒。
     this.jumps = [];
     this.jumpCooldown = rand(3.5, 6.5);
@@ -2524,10 +2609,17 @@ export class FishingGame {
         if (edgeY >= layerLo) {
           depthY = edgeY;
         } else {
-          // 目标层上沿已经落进可见屏：直接夹到 layerLo 就是鱼在屏内凭空出现。
-          // 改为从屏幕上方外缘起步，再由 entryGlide 平滑游到层上沿。
+          // 目标层上沿已经落进可见屏：鱼从屏幕上方外缘起步，再用 entryGlide 游入。
+          // 关键：目标 y 必须【分散覆盖当前可见水柱】，不能收束在 layerLo 一条带。
+          // 收线末段 cam→0、视差停止，画面里的鱼几乎全是这几秒新补的；旧实现把
+          // 它们全 glide 到 layerLo+rand(0,48)（浅层约 166~214），玩家看到的就是
+          // 鱼挤在画面上部一条带、下面一大片空水。分散到整屏高度才均匀。
+          // 同时不越过层上沿，避免深水鱼被算到浅水区。
           depthY = camY - rand(40, 110);
-          entryGlide = { fromY: depthY, toY: layerLo + rand(0, 48), t: 0, dur: rand(1.1, 1.8) };
+          const visibleLo = Math.max(layerLo, camY + this.waterTop() + 20);
+          const visibleHi = camY + this.H - 40;
+          const toY = visibleHi > visibleLo ? rand(visibleLo, visibleHi) : layerLo + rand(0, 48);
+          entryGlide = { fromY: depthY, toY, t: 0, dur: rand(1.1, 1.8) };
         }
       } else {
         // 下潜补鱼从屏幕下边缘之外进，rand 让同批鱼【纵向错落】，
@@ -2570,11 +2662,11 @@ export class FishingGame {
     const layered = opts.fillView || opts.enterEdge || opts.layer !== undefined;
     let worldX;
     if (layered) {
-      // 分层鱼横向撒在相机视野内（±0.42 屏宽），保证下一帧就能看到。
+      // 分层鱼横向铺满整屏（含左右边缘各露出半条鱼），不能再只撒在中间一撮。
       // 关键：分层鱼【永远不能】走 atEdge 的边缘钉死——那会把 worldX 固定在
       // 屏幕左右两个点，连续补鱼就竖着叠成一列（用户截图四只鮟鱇叠在右侧）。
-      // 分层鱼的"进场"是上下边缘（靠 y 视差），横向本就该在视野内错开。
-      worldX = (camX + rand(-W * 0.42, W * 0.42) + LOOK_WORLD_W) % LOOK_WORLD_W;
+      // 分层鱼的"进场"是上下边缘（靠 y 视差），横向本就该在整屏内错开。
+      worldX = (camX + rand(-W * FISH_X_SPREAD / 2, W * FISH_X_SPREAD / 2) + LOOK_WORLD_W) % LOOK_WORLD_W;
     } else if (atEdge) {
       worldX = camX + (dir > 0 ? -(W / 2 + 70) : W / 2 + 70);
     } else {
@@ -2599,6 +2691,9 @@ export class FishingGame {
       fillView: !!opts.fillView,
       fromEdge: !!opts.fromEdge,
       entryGlide,
+      // 停钩/咬钩时锁定的横向锚点：鱼围绕它小幅巡游，守住整屏均匀分布。
+      // 下潜/收线阶段不生效，鱼照旧随视差穿屏。
+      patrolAnchor: null,
       retiring: false,
       speed: def.speed * rand(0.86, 1.14) * (W / 750),
       bob: rand(0, 4),
@@ -2685,15 +2780,29 @@ export class FishingGame {
     for (let i = 0; ordered.length < here.length; i += 1) {
       for (const list of byId.values()) if (list[i]) ordered.push(list[i]);
     }
+    // 停钩/咬钩：相机静止，鱼不再靠纵向视差穿屏。此时必须把【所有】常驻鱼
+    // （不只屏外鱼）锁到均匀锚点，否则补进来的鱼横向随机撒、又各自单方向漂，
+    // 盯久了就挤成中间一撮（用户反复反馈的观感）。锚点只在 waiting/bite 生效，
+    // 下潜/收线阶段 updateFish 无视它，鱼照旧随视差穿屏、出屏回收。
+    const settled = this.phase === "waiting" || this.phase === "bite";
+    // 相邻锚点间距 = 一屏跨度 /(n-1)；巡游幅度取它的 1/3，保证相邻鱼的
+    // 摆动范围不重叠（否则又挤成一撮，用户在 6 条鱼时看到 5/18/59 聚成堆）。
+    const slotStep = ordered.length > 1 ? W * FISH_X_SPREAD / (ordered.length - 1) : W;
     ordered.forEach((fish, i) => {
-      const xSlot = (i + 0.5) / ordered.length;
-      // 以相机为中心左右各铺 0.36 屏，鱼少时也不会被顶到屏幕外。
-      const worldX = (cam + (xSlot - 0.5) * W * 0.72 + LOOK_WORLD_W) % LOOK_WORLD_W;
-      // 换层那一刻不再瞬移：旧实现直接写 worldX/x，实测 0→1 层整群横跳 542px、
-      // 1→2 层跳 331px，玩家看到的就是"跨区域时画面闪一下/像重置"。
-      // 屏内鱼保持原巡游位置；只有已经漂出视野的才给一个目标槽位，
-      // 由 updateFish 按限速游回来——既不跳变，也不会让水柱空掉。
-      if (!this.lookIsVisible(fish.worldX, FISH_EXIT_MARGIN)) fish.slotTargetX = worldX;
+      const xSlot = spreadSlot(i, ordered.length);
+      // 以相机为中心横向铺满完整一屏，首尾鱼中心正好落在左右屏幕边缘，
+      // 不再让常驻鱼只在画面中间一撮里打转。
+      const worldX = (cam + (xSlot - 0.5) * W * FISH_X_SPREAD + LOOK_WORLD_W) % LOOK_WORLD_W;
+      if (settled) {
+        // 平滑游到锚点（不瞬移），到达后由 updateFish 围绕锚点缓慢巡游守住位置。
+        fish.patrolAnchor = worldX;
+        fish.patrolSpan = slotStep / 3;
+        fish.slotTargetX = worldX;
+      } else if (!this.lookIsVisible(fish.worldX, FISH_EXIT_MARGIN)) {
+        // 行进中只把漂出视野的拉回来，屏内鱼保持原巡游位置不横跳。
+        fish.patrolAnchor = null;
+        fish.slotTargetX = worldX;
+      }
     });
   }
 
@@ -2794,15 +2903,15 @@ export class FishingGame {
    * 否则 pickCommunityDef 在容量用尽后会 fallback 重新放行超限物种，导致章鱼/乌贼扎堆。
    */
   communityTarget() {
+    // base 已含鱼饵 fishAdd（9 + 加成）。水下按原本"沿途 4 条 / 停稳 6 条"
+    // 的密度换算，无饵时数值完全不变；旧版把水下写死成 4/6，鱼饵加的鱼
+    // 全被 addSchool 的 cap 卡掉，"鱼群+6"根本没兑现。
     const base = biteOdds(this.save, this.levelDef.id, activeItems(this)).fishCount;
     let want = base;
     if (this.view === "under") {
-      const layer = this.activeFishLayer >= 0
-        ? this.activeFishLayer
-        : layerOfRatio(this.underwaterDepthRatio());
       // 下潜沿途少量；钩停稳的目标层撑起 8 秒等待和咬钩演出，需比沿途多一些。
       const settled = ["waiting", "bite", "tug", "landing"].includes(this.phase);
-      want = settled ? [6, 6, 6][layer] ?? 6 : [4, 4, 4][layer] ?? 4;
+      want = Math.max(2, Math.min(base + (settled ? -3 : -5), 14));
     }
     // 容量口径必须与 communityFishForLayer 的候选池一致：常驻池只含普通+高级，
     // 稀有大生物走限时访客通道、不占常驻容量。幽暗海沟/幽蓝海沟这类深海海域
@@ -3232,7 +3341,88 @@ export class FishingGame {
     this.drawHomeSettings();
   }
 
-  /** 设计稿坐标 → 当前画布坐标。设计稿基准尺寸 1122×1920。 */
+  drawHomeMapGlyph(cx, cy, r) {
+    const ctx = this.ctx;
+    const k = r / 32;
+    ctx.save();
+    ctx.translate(cx, cy - r * 0.16);
+    ctx.scale(k, k);
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    const RR = 12.5;
+    const rim = ctx.createLinearGradient(0, -RR, 0, RR);
+    rim.addColorStop(0, "#fff4c8"); rim.addColorStop(0.5, "#f6c352"); rim.addColorStop(1, "#d98b22");
+    ctx.fillStyle = rim; ctx.strokeStyle = "#b9852e"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(0, 0, RR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, 0, RR - 1, Math.PI * 1.08, Math.PI * 1.58); ctx.stroke();
+    const face = ctx.createLinearGradient(0, -RR, 0, RR);
+    face.addColorStop(0, "#ffffff"); face.addColorStop(1, "#dcecf8");
+    ctx.fillStyle = face; ctx.strokeStyle = "rgba(150,110,40,0.5)"; ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.arc(0, 0, RR - 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#e0a832";
+    [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([dx, dy]) => {
+      ctx.beginPath();
+      ctx.moveTo(dx * (RR - 4), dy * (RR - 4));
+      ctx.lineTo(dx * (RR - 6.5) - dy * 1.1, dy * (RR - 6.5) + dx * 1.1);
+      ctx.lineTo(dx * (RR - 6.5) + dy * 1.1, dy * (RR - 6.5) - dx * 1.1);
+      ctx.closePath(); ctx.fill();
+    });
+    ctx.restore();
+    ctx.save();
+    const fs = Math.max(11, Math.round(r * 0.42));
+    ctx.font = `700 ${fs}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(120,58,10,0.62)";
+    ctx.shadowColor = "rgba(0,0,0,0.28)"; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1;
+    const ty = cy + r * 0.5;
+    ctx.strokeText("地图", cx, ty);
+    ctx.fillStyle = "#fffdf2"; ctx.fillText("地图", cx, ty);
+    ctx.restore();
+  }
+
+  /** v2 设置球内齿轮图标。 */
+  drawHomeSettingsGlyph(cx, cy, r) {
+    const ctx = this.ctx;
+    const k = r / 32;
+    ctx.save();
+    ctx.translate(cx, cy - r * 0.16);
+    ctx.scale(k, k);
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    const RR = 12.5;
+    const rim = ctx.createLinearGradient(0, -RR, 0, RR);
+    rim.addColorStop(0, "#fff4c8"); rim.addColorStop(0.5, "#f6c352"); rim.addColorStop(1, "#d98b22");
+    ctx.fillStyle = rim; ctx.strokeStyle = "#b9852e"; ctx.lineWidth = 1;
+    const step = Math.PI / 4; let first = true; ctx.beginPath();
+    for (let t = 0; t < 8; t += 1) {
+      const a = t * step - Math.PI / 2;
+      for (const [ang, rad] of [[a - step * 0.46, RR - 3], [a - step * 0.26, RR], [a + step * 0.26, RR], [a + step * 0.46, RR - 3]]) {
+        const x = Math.cos(ang) * rad, y = Math.sin(ang) * rad;
+        if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y);
+      }
+    }
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, 0, RR - 1, Math.PI * 1.08, Math.PI * 1.58); ctx.stroke();
+    const face = ctx.createLinearGradient(0, -RR, 0, RR);
+    face.addColorStop(0, "#ffffff"); face.addColorStop(1, "#dcecf8");
+    ctx.fillStyle = face; ctx.strokeStyle = "rgba(150,110,40,0.5)"; ctx.lineWidth = 0.8;
+    ctx.beginPath(); ctx.arc(0, 0, 5.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#3d83b5"; ctx.beginPath(); ctx.arc(0, 0, 2.1, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.save();
+    const fs = Math.max(11, Math.round(r * 0.42));
+    ctx.font = `700 ${fs}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+    ctx.lineWidth = 3; ctx.strokeStyle = "rgba(120,58,10,0.62)";
+    ctx.shadowColor = "rgba(0,0,0,0.28)"; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1;
+    const ty = cy + r * 0.5;
+    ctx.strokeText("设置", cx, ty);
+    ctx.fillStyle = "#fffdf2"; ctx.fillText("设置", cx, ty);
+    ctx.restore();
+  }
+
   homePoint(x, y) {
     const layout = this.homeLayout || { scale: 1, ox: 0, oy: 0 };
     return { x: x * layout.scale + layout.ox, y: y * layout.scale + layout.oy };
@@ -3363,11 +3553,11 @@ export class FishingGame {
   }
 
   /** 金币数字：左对齐到「金币」文字，金色渐变与描边。 */
-  drawGoldNumber(value, x, y, size, maxWidth) {
+  drawGoldNumber(value, x, y, size, maxWidth, align = "left") {
     const ctx = this.ctx;
     ctx.save();
     ctx.font = `700 ${size}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-    ctx.textAlign = "left";
+    ctx.textAlign = align;
     ctx.textBaseline = "middle";
     if (maxWidth && ctx.measureText(value).width > maxWidth) {
       const next = Math.max(9, size * (maxWidth / ctx.measureText(value).width));
@@ -5777,7 +5967,7 @@ export class FishingGame {
     // 不再单独占一个页面，也让每条分段控件更宽、更好点。
     const tabs = [
       { id: "gear", name: "鱼具" },
-      { id: "item", name: "道具" },
+      { id: "item", name: "鱼饵" },
       { id: "skin", name: "外观" },
     ];
     // 三个页签共用一条分段控件轨道：只让当前项浮起，去掉四块各自发亮的胶囊。
@@ -5818,7 +6008,7 @@ export class FishingGame {
     // 概率是查询信息，不占标题栏也不占页签；三个页面都保留同一个入口。
     const hints = {
       gear: "升级加数值；换配色请到「外观」页",
-      item: "买好后从海面左侧道具栏释放",
+      item: "买下即永久拥有，出海默认用最近买的；点「使用」切换",
       skin: "纯外观，不影响数值",
     };
     const logoW = 72;
@@ -6283,17 +6473,20 @@ export class FishingGame {
       this.shopSurface(x, py, w, panelH);
       ITEM_DEFS.forEach((def, i) => {
         const ry = py + 9 + i * rowH;
-        const owned = this.save.items[def.id] || 0;
-        // 与水下道具栏共用同一套图标，商店里也能看清买的是什么。
+        const owned = (this.save.items[def.id] || 0) > 0;
+        const equipped = this.save.equippedBait === def.id && owned;
         this.drawItemIcon(def, x + 42, ry + 38, 34);
         this.text(def.name, x + 70, ry + 22, 15, INK, "left");
         this.text(def.desc, x + 70, ry + 43, 11, "#66879a", "left", w - 180);
-        this.text(`持有 ${owned}`, x + 70, ry + 62, 10.5, "#2f9a6a", "left");
-        this.shopAction(`item-${def.id}`, `${def.cost} 金币`,
-          x + w - 100, ry + 25, 84, 36, this.save.coins >= def.cost);
+        this.text(owned ? "永久拥有" : "未拥有", x + 70, ry + 62, 10.5, "#2f9a6a", "left", 62);
+        // 买断制：买下即永久拥有，出海默认用它；已拥有但没在用的可以点「使用」切换。
+        if (equipped) this.text("使用中 · 出海默认", x + 138, ry + 62, 10.5, "#2b8b59", "left", 116);
+        else if (owned) this.shopAction(`bait-equip-${def.id}`, "使用", x + 138, ry + 51, 62, 22, true, "mint");
+        this.shopAction(`item-${def.id}`, owned ? "已拥有" : `${def.cost} 金币`,
+          x + w - 100, ry + 25, 84, 36, !owned && this.save.coins >= def.cost, owned);
         if (i < ITEM_DEFS.length - 1) this.shopDivider(x + 16, ry + rowH - 5, w - 32);
       });
-      this.text("效果只在一局内有效，用完需再买", W / 2, py + panelH + 18, 11, "#fff4e2", "center", w - 4);
+      this.text("买下即永久拥有 · 出海默认用最近买的 · 点「使用」切换", W / 2, py + panelH + 18, 11, "#fff4e2", "center", w - 4);
     });
   }
 
@@ -7544,11 +7737,11 @@ export class FishingGame {
       this.safeDraw(() => this.drawUnderwaterPanorama());
       this.safeDraw(() => this.drawBubbles());
       this.safeDraw(() => this.drawDescentMotes());
-      // 诱鱼粉一律画在鱼群之前：咬钩后鱼（尤其龙虾/水母这类大个体）贴着钩，
-      // 若把绿光和闪粉画在鱼之上就会糊住生物的脸和身体，看起来像被遮挡。
-      // 鱼游过粉层仍然成立，只是闪光不会再压到生物身上。
+      // 鱼饵余光一律画在鱼群之前：咬钩后鱼（尤其龙虾/水母这类大个体）贴着钩，
+      // 若把光点画在鱼之上就会糊住生物的脸和身体，看起来像被遮挡。
+      // 鱼游过光层仍然成立，只是闪光不会再压到生物身上。
       const attractBehindFish = true;
-      if (attractBehindFish) this.safeDraw(() => this.drawAttractFx());
+      if (attractBehindFish) this.safeDraw(() => this.drawBaitFx());
       // 水下只画视野内的鱼：世界带比屏幕宽，转头时别的方向的鱼在带子上但不在视野。
       const visible = this.fish.filter((fish) => fish.approaching || this.lookIsVisible(fish.worldX ?? fish.x));
       const ordered = visible.sort((a, b) => a.y - b.y);
@@ -7603,7 +7796,6 @@ export class FishingGame {
         ctx.restore();
       }
       this.safeDraw(() => this.drawEscaping());
-      this.safeDraw(() => this.drawSonar());
       if (this.dropTrail.length) this.safeDraw(() => this.drawDropTrail());
       // 咬钩阶段绘制顺序按生物类型分流：
       // - 普通鱼（嘴咬钩）：线终点落在嘴尖，必须【先画鱼、后画线】才看得见线叼在嘴里；
@@ -7611,12 +7803,16 @@ export class FishingGame {
       // - 抓钩生物（章鱼/乌贼/水母/人鱼等用身体而非嘴咬钩）：线终点在身体内部，
       //   必须【先画线、后画生物】让身体盖住线，读作线没入生物体内；否则线画在脸上，
       //   从两眼之间一直穿到触手，像把生物串起来，非常假。
-      // landing 出水时钩要重新露出压在生物前，两种类型都走先鱼后线，不在此列。
-      const bodyTuck = this.hookedGrabber() && (this.phase === "bite" || this.phase === "tug");
+      // landing 的水下上升段同样藏钩：抓钩生物仍需先线后鱼，线末端才不会画到脸上；
+      // 真正出水（aboveSurface）后钩重新露出，两种类型都走先鱼后线。
+      const bodyTuck = this.hookedGrabber() && (
+        this.phase === "bite" || this.phase === "tug"
+        || (this.phase === "landing" && !this.landing?.aboveSurface)
+      );
       const biteActive = (this.phase === "bite" || this.phase === "tug" || this.phase === "landing")
         && this.hooked && this.hook;
       const lineActive = this.hook
-        && ["casting", "dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+        && ["casting", "dropping", "waiting", "bite", "tug", "reeling", "landing"].includes(this.phase);
       if (bodyTuck) {
         if (lineActive) this.safeDraw(() => this.drawLineAndHook());
         if (biteActive) this.safeDraw(() => this.drawHookedFish());
@@ -7630,7 +7826,6 @@ export class FishingGame {
       // 水下视角同样要有安慰/提示气泡：鱼溜走、脱钩、等待时不再是一片空钩没反馈。
       this.safeDraw(() => this.drawUnderwaterReaction());
     }
-    if (this.itemBurst) this.safeDraw(() => this.drawItemBurst());
     if (this.ripple) this.safeDraw(() => this.drawRipple());
     if (this.castSplash) this.safeDraw(() => this.drawCastSplash());
     ctx.restore();
@@ -7660,7 +7855,7 @@ export class FishingGame {
 
   /** 入水浅水层混合比例：下潜流程中从 1 淡出到 0，手动切水下不叠加。 */
   shallowBlend() {
-    const dropping = this.hook && ["dropping", "waiting", "bite", "tug", "landing"].includes(this.phase);
+    const dropping = this.hook && ["dropping", "waiting", "bite", "tug", "reeling", "landing"].includes(this.phase);
     if (!dropping) return 0;
     // 旧版 0.36 让浅水一下就退场，幽暗海沟像是"入水就到海沟"。
     // 放宽到 0.55：浅水/中层有肉眼可见的一段路程，才接得上深海生态。
@@ -10496,11 +10691,18 @@ export class FishingGame {
   /**
    * 咬钩后钩尖已扎进嘴里/被触手抓住，上拉途中不能再画外露的 J 形钩。
    * 传说/神话曾刻意保留钩身外露，但它们多是抓钩生物（触须/腕足在身体下方），
-   * 锚点会把整枚钩垂到鱼体外下方，看着像「钩子漏出来了」。改为上拉途中
-   * 一律藏钩、鱼线连到嘴或触手；出水 landing 阶段才让钩压在鱼嘴前亮相。
+   * 锚点会把整枚钩垂到鱼体外下方，看着像「钩子漏出来了」。
+   * landing 的水下上升段也属于上拉：旧版在这里让钩重新压到生物脸上，
+   * 玩家看到的就是「上升时钩子全漏出来」。因此一路藏到真正出水、切成水面视角
+   * （landing.aboveSurface）才让钩在鱼嘴前亮相。
    */
   hookHiddenByBite() {
-    return (this.phase === "bite" || this.phase === "tug") && !!this.hooked;
+    if (!this.hooked) return false;
+    if (this.phase === "bite" || this.phase === "tug") return true;
+    // landing 段：水下继续藏钩；出水后才亮相。landing 状态缺失时按藏钩处理，
+    // 避免动画切换的边界帧突然闪出一枚大钩。
+    if (this.phase === "landing") return !this.landing?.aboveSurface;
+    return false;
   }
 
   /** 当前咬钩生物是否用身体而非嘴抓钩：这类要让线先画、生物后画，线末端没入体内。 */
@@ -10656,67 +10858,101 @@ export class FishingGame {
       this.drawViewSwitch(top);
     }
     this.drawBottomBar();
-    this.drawItemDock();
-    this.drawItemStatus();
+    // 只保留诱鱼剂这一个局内按钮；其余鱼饵仍在商店买、抛竿自动生效。
+    this.drawAttractDock();
     // 不再画环视罗盘：角度读数是无效信息，还压在收线按钮上方挡视野。
     // lookHintT 保留，用于在拖动期间冻结前景微摆和气泡浮动。
   }
 
-  /** 海面左侧的道具栏：诱鱼剂/声呐各一枚，显示持有数、可用状态和冷却。 */
-  drawItemDock() {
+  /**
+   * 局内唯一保留的鱼饵入口：诱鱼剂。
+   * 玩家可以在等待期手动选择撒粉时机；其它鱼饵仍在商店买、抛竿自动生效。
+   */
+  drawAttractDock() {
     if (this.popup || this.phase === "landing" || this.phase === "result") return;
+    const def = ITEM_DEFS.find((item) => item.id === "attract");
+    if (!def) return;
     const ctx = this.ctx;
     const top = this.safeTop();
     const x = 10;
-    const size = 42;
-    const gap = 8;
-    const y0 = top + 196;
-    ITEM_DEFS.forEach((def, i) => {
-      const y = y0 + i * (size + gap);
-      const count = this.save.items[def.id] || 0;
-      const active = def.id === "attract" ? this.attractT > 0 : this.sonarT > 0;
-      const canUse = count > 0 && this.phase !== "tug" && !active;
-      ctx.save();
-      ctx.shadowColor = "rgba(6, 42, 72, 0.28)";
-      ctx.shadowBlur = 8;
-      ctx.shadowOffsetY = 2;
-      ctx.fillStyle = active ? "rgba(232, 255, 242, 0.96)" : "rgba(255,255,255,0.92)";
-      roundRect(ctx, x, y, size, size, 12);
-      ctx.fill();
-      ctx.restore();
-      ctx.strokeStyle = active ? "#5fcf9a" : canUse ? "#f0c46a" : "#b6c8d4";
-      ctx.lineWidth = 1.8;
-      roundRect(ctx, x, y, size, size, 12);
-      ctx.stroke();
-
-      const cx = x + size / 2;
-      this.drawItemIcon(def, cx, y + size / 2 - 4, 30, active);
-
-      this.text(def.name, x + size / 2, y + size - 9, 9, canUse ? INK : "#7d93a2", "center", size - 4);
-      // 右上角持有数，可作为是否可点的直观提示。
-      ctx.fillStyle = count > 0 ? "#e8891c" : "#9fb0bc";
+    const y = top + 196;
+    const size = 50;
+    const count = this.save.items?.attract || 0;
+    const active = (this.itemT?.attract ?? 0) > 0;
+    const canUse = count > 0 && !active && this.phase !== "tug";
+    ctx.save();
+    ctx.shadowColor = "rgba(6, 42, 72, 0.28)";
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = active ? "rgba(232, 255, 242, 0.96)" : "rgba(255,255,255,0.92)";
+    roundRect(ctx, x, y, size, size, 13);
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = active ? "#5fcf9a" : canUse ? "#f0c46a" : "#b6c8d4";
+    ctx.lineWidth = 1.8;
+    roundRect(ctx, x, y, size, size, 13);
+    ctx.stroke();
+    this.drawItemIcon(def, x + size / 2, y + size / 2 - 5, 34, active);
+    this.text("诱鱼剂", x + size / 2, y + size - 10, 10, canUse ? INK : "#7d93a2", "center", size - 4);
+    // 右上角持有数；生效中画一圈倒计时，和旧版手感一致。
+    ctx.fillStyle = count > 0 ? "#e8891c" : "#9fb0bc";
+    ctx.beginPath();
+    ctx.arc(x + size - 4, y + 4, 9, 0, Math.PI * 2);
+    ctx.fill();
+    this.text(String(count), x + size - 4, y + 4, 10, "#fff", "center", 16);
+    if (active) {
+      const ratio = clamp((this.itemT.attract ?? 0) / ITEM_ODDS.attract.duration, 0, 1);
+      ctx.strokeStyle = "#3fbf88";
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(x + size - 4, y + 4, 9, 0, Math.PI * 2);
-      ctx.fill();
-      this.text(String(count), x + size - 4, y + 4, 10, "#fff", "center", 16);
-      if (active) {
-        const left = def.id === "attract" ? this.attractT : this.sonarT;
-        const total = def.id === "attract" ? ITEM_ODDS.attract.duration : ITEM_ODDS.sonar.duration;
-        const ratio = clamp(left / total, 0, 1);
-        ctx.strokeStyle = "#3fbf88";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(cx, y + size - 3, 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
-        ctx.stroke();
-      }
-      // 空道具也可点，点击后提示去商店买；生效中不再重复消耗。
-      this.hit(`item-${def.id}`, x - 4, y - 4, size + 8, size + 8);
-    });
+      ctx.arc(x + size / 2, y + size - 4, 7, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.stroke();
+    }
+    this.hit("attract-use", x - 4, y - 4, size + 8, size + 8);
   }
 
   /**
-   * 道具图标：诱鱼剂是一只带软木塞的荧光绿药瓶，声呐是一面带扫描线的圆形雷达。
-   * 水下按钮与商店共用，避免两套画法长得完全不一样。
+   * 空钩徽标：和鱼饵图标同尺寸的钩形 Logo，用于"未带饵 / 空钩出钓"。
+   * 首页胶囊与选饵面板共用，没买饵时也不会缺图标。
+   */
+  drawEmptyBaitIcon(cx, cy, size, color = "#3f7fa4", bare = false) {
+    const ctx = this.ctx;
+    const s = size / 40;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    // 裸画模式：套在水晶球里时不再垫米色圆底/金圈，避免又变回圆章。
+    if (!bare) {
+      ctx.fillStyle = "rgba(255,246,214,0.96)";
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,201,102,0.9)";
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.arc(-4, -10, 3.4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-4, -6);
+    ctx.lineTo(-4, 6);
+    ctx.bezierCurveTo(-4, 15, 8, 16, 9, 5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(9, 5);
+    ctx.lineTo(5, 9);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
+   * 鱼饵图标：诱鱼剂药瓶 / 红虫 / 磷虾 / 深海肝饵 / 锁钩，五枚各有辨识度。
+   * 商店商品卡与局内诱鱼剂按钮共用同一套画法。
    */
   drawItemIcon(def, cx, cy, size, active = false) {
     const ctx = this.ctx;
@@ -10762,48 +10998,121 @@ export class FishingGame {
       ctx.lineTo(-7, 10);
       ctx.closePath();
       ctx.fill();
-    } else {
-      const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 16);
-      g.addColorStop(0, "#d8f4ff");
-      g.addColorStop(1, "#5bb7e8");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(0, 0, 16, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "#2779a8";
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-      ctx.strokeStyle = "rgba(255,255,255,0.8)";
-      ctx.lineWidth = 1.2;
-      for (let r = 5; r <= 12; r += 4) {
+    } else if (def.id === "redworm") {
+      // 一条弯动的红虫：暗色打底 + 亮色虫身 + 环节高光 + 两根触须。
+      ctx.lineCap = "round";
+      const worm = () => {
         ctx.beginPath();
-        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.moveTo(-9, 9);
+        ctx.bezierCurveTo(-3, -3, 4, 13, 10, -7);
+        ctx.stroke();
+      };
+      ctx.strokeStyle = "#8d3d2f";
+      ctx.lineWidth = 8;
+      worm();
+      ctx.strokeStyle = active ? "#ff9a80" : "#ff7a5c";
+      ctx.lineWidth = 5;
+      worm();
+      ctx.fillStyle = "#ffe0c0";
+      for (const [bx, by] of [[-6, 6], [-1, 2], [4, 5], [8, -3]]) {
+        ctx.beginPath();
+        ctx.arc(bx, by, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = "#8d3d2f";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(10, -7);
+      ctx.lineTo(14, -12);
+      ctx.moveTo(10, -7);
+      ctx.lineTo(15, -8);
+      ctx.stroke();
+    } else if (def.id === "shrimp") {
+      // 磷虾：分节虾身 + 尾扇 + 两根长须。
+      ctx.fillStyle = active ? "#ffd0a3" : "#ffb37a";
+      ctx.strokeStyle = "#c96a3c";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(0, 1, 9, 6.5, -0.35, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(180,90,50,0.65)";
+      ctx.lineWidth = 1.1;
+      for (const bx of [-4, 0, 4]) {
+        ctx.beginPath();
+        ctx.moveTo(bx, -5);
+        ctx.lineTo(bx - 2, 7);
         ctx.stroke();
       }
-      const a = this.time * 1.4;
-      const sweep = ctx.createLinearGradient(0, 0, Math.cos(a) * 14, Math.sin(a) * 14);
-      sweep.addColorStop(0, "rgba(120,240,255,0.7)");
-      sweep.addColorStop(1, "rgba(120,240,255,0)");
-      ctx.strokeStyle = sweep;
-      ctx.lineWidth = 3;
+      ctx.fillStyle = active ? "#ffd0a3" : "#ffb37a";
+      ctx.strokeStyle = "#c96a3c";
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(Math.cos(a) * 14, Math.sin(a) * 14);
-      ctx.stroke();
-      ctx.fillStyle = "#ffce5c";
-      ctx.beginPath();
-      ctx.arc(6, -5, 2.4, 0, Math.PI * 2);
+      ctx.moveTo(-8, 3);
+      ctx.lineTo(-16, -4);
+      ctx.lineTo(-14, 8);
+      ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = "#fff";
+      ctx.stroke();
+      ctx.strokeStyle = "#c96a3c";
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.arc(6, -5, 0.8, 0, Math.PI * 2);
+      ctx.moveTo(7, -3);
+      ctx.quadraticCurveTo(14, -10, 15, -14);
+      ctx.moveTo(8, 0);
+      ctx.quadraticCurveTo(15, -4, 16, -8);
+      ctx.stroke();
+      ctx.fillStyle = "#3b2a20";
+      ctx.beginPath();
+      ctx.arc(6, -1, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (def.id === "liver") {
+      // 深海肝饵：不规则紫块 + 湿润高光斑点。
+      ctx.fillStyle = active ? "#c9aaff" : "#a17ce0";
+      ctx.strokeStyle = "#6f4aa8";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-11, -3);
+      ctx.bezierCurveTo(-13, -12, -2, -14, 3, -10);
+      ctx.bezierCurveTo(12, -12, 14, -2, 9, 4);
+      ctx.bezierCurveTo(6, 12, -5, 13, -9, 7);
+      ctx.bezierCurveTo(-13, 4, -12, 0, -11, -3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.38)";
+      for (const [bx, by, br] of [[-5, -5, 2.2], [3, -3, 1.8], [-1, 5, 2.6], [7, 5, 1.4]]) {
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // 锁钩饵：金色 J 形钩 + 上方锁扣，一眼读懂"钩住别跑"。
+      ctx.strokeStyle = active ? "#ffe49a" : "#ffd15c";
+      ctx.lineWidth = 3.4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(4, -11);
+      ctx.lineTo(4, 4);
+      ctx.bezierCurveTo(4, 12, -8, 12, -8, 4);
+      ctx.moveTo(-8, 4);
+      ctx.lineTo(-4, 1);
+      ctx.stroke();
+      ctx.strokeStyle = "#c88b1a";
+      ctx.lineWidth = 2;
+      roundRect(ctx, -4, -15, 15, 6, 2);
+      ctx.stroke();
+      ctx.fillStyle = "#fff3c8";
+      ctx.beginPath();
+      ctx.arc(3, -12, 1.4, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
   }
 
-  /** 钩尖上的虫饵：三段红色虫身 + 淡淡荧光，挂在钩上直到被咬走。 */
-  /** 假饵（lure）装备每级的外观：颜色、发光色、高光亮度、是否带星芒/亮片。 */
+  /**
+   * 钩尖饵料：有消耗鱼饵生效时画成真正穿在钩尖上的饵；没有时退回假饵外观。
+   * 假饵（lure）装备每级的外观：颜色、发光色、高光亮度、是否带星芒/亮片。
+   */
   static lureStyle(lv) {
     const styles = [
       { body: "#c96a55", edge: "#8d3d2f", glow: "rgba(200,140,120,0.32)", r: 10, sparkle: 0 },  // Lv0 素饵
@@ -10827,6 +11136,15 @@ export class FishingGame {
    */
   drawHookBait(bx, by) {
     const ctx = this.ctx;
+    // 诱鱼剂是撒出去的粉，走 drawAttractFx；钩上只画真正挂着的四种饵。
+    const activeDef = ITEM_DEFS.find((def) => def.id !== "attract" && (this.itemT?.[def.id] ?? 0) > 0);
+    if (activeDef) {
+      ctx.save();
+      ctx.translate(bx, by);
+      this.drawHookedBait(activeDef);
+      ctx.restore();
+      return;
+    }
     const lv = this.save.gear?.lure || 0;
     const st = FishingGame.lureStyle(lv);
     const baitSkin = equippedSkin(this.save, "bait");
@@ -10885,6 +11203,174 @@ export class FishingGame {
     ctx.restore();
   }
 
+  /**
+   * 钩尖上的实物饵：红虫缠钩、磷虾横挂、肝块穿刺、锁钩亮片。
+   * 四种各有轮廓和质感，直接围在钩尖上，不再套一个圆形图标底衬。
+   */
+  drawHookedBait(def) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    // 钩尖从饵体下方穿入：一小段暗色线让饵"挂住"，而不是浮在钩边。
+    ctx.strokeStyle = "rgba(22,50,70,0.55)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(1.5, 3);
+    ctx.lineTo(3.5, 10);
+    ctx.stroke();
+
+    if (def.id === "redworm") {
+      // 两条蠕动红虫缠在钩尖：暗边打底 + 亮色虫身 + 环节高光 + 触须。
+      const worm = () => {
+        ctx.beginPath();
+        ctx.moveTo(-6, 6);
+        ctx.bezierCurveTo(-1, 3, -3, -3, 5, -7);
+        ctx.stroke();
+      };
+      ctx.strokeStyle = "#8c392b";
+      ctx.lineWidth = 7;
+      worm();
+      ctx.strokeStyle = "#ff8a66";
+      ctx.lineWidth = 4.6;
+      worm();
+      ctx.strokeStyle = "#a94b36";
+      ctx.lineWidth = 3.6;
+      ctx.beginPath();
+      ctx.moveTo(4, 7);
+      ctx.bezierCurveTo(8, 2, 1, -1, 8, -5);
+      ctx.stroke();
+      ctx.strokeStyle = "#ffb08d";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(4, 7);
+      ctx.bezierCurveTo(8, 2, 1, -1, 8, -5);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,226,198,0.9)";
+      for (const [px, py] of [[-4, 5], [-1, 1], [2, -3], [5, -6]]) {
+        ctx.beginPath();
+        ctx.ellipse(px, py, 1.5, 0.9, -0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = "#8c392b";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(5, -7);
+      ctx.lineTo(9, -10);
+      ctx.moveTo(5, -7);
+      ctx.lineTo(10, -7);
+      ctx.stroke();
+    } else if (def.id === "shrimp") {
+      ctx.save();
+      ctx.scale(0.82, 0.82);
+      // 尾扇在下、虾头朝上，整只虾被钩尖挑着。
+      ctx.fillStyle = "#ff9560";
+      ctx.strokeStyle = "#b95b34";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-5, 3);
+      ctx.lineTo(-12, -2);
+      ctx.lineTo(-10, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      for (const [sx, sy, rx, ry] of [[-3, 2, 3.8, 3.1], [2, 0, 4.2, 3.3], [6, -3, 3.4, 2.7]]) {
+        ctx.fillStyle = "#ffc08a";
+        ctx.strokeStyle = "#c96a3c";
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, rx, ry, -0.42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.strokeStyle = "rgba(180,90,50,0.7)";
+      ctx.lineWidth = 1;
+      for (const [sx, sy] of [[-3, 2], [2, 0], [6, -3]]) {
+        ctx.beginPath();
+        ctx.moveTo(sx - 1, sy - 3);
+        ctx.lineTo(sx - 2, sy + 3);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = "#c96a3c";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(8, -4);
+      ctx.quadraticCurveTo(14, -9, 15, -14);
+      ctx.moveTo(8, -2);
+      ctx.quadraticCurveTo(15, -5, 16, -9);
+      ctx.stroke();
+      ctx.fillStyle = "#3b2a20";
+      ctx.beginPath();
+      ctx.arc(7, -4, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.beginPath();
+      ctx.arc(7.3, -4.3, 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (def.id === "liver") {
+      // 深海肝饵：不规则湿润肉块，被钩尖从中间刺穿。
+      const g = ctx.createLinearGradient(-8, -8, 8, 8);
+      g.addColorStop(0, "#c69bf0");
+      g.addColorStop(1, "#8051b8");
+      ctx.fillStyle = g;
+      ctx.strokeStyle = "#5f3a89";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-8, -2);
+      ctx.bezierCurveTo(-10, -9, -2, -11, 3, -8);
+      ctx.bezierCurveTo(10, -10, 11, -1, 7, 4);
+      ctx.bezierCurveTo(4, 10, -4, 10, -7, 6);
+      ctx.bezierCurveTo(-10, 3, -9, 0, -8, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.38)";
+      for (const [px, py, rx, ry] of [[-3, -4, 2.2, 1.2], [4, 1, 1.5, 0.9], [-2, 5, 1.2, 0.8]]) {
+        ctx.beginPath();
+        ctx.ellipse(px, py, rx, ry, -0.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = "rgba(90,50,130,0.45)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-5, 3);
+      ctx.quadraticCurveTo(0, 0, 5, 4);
+      ctx.stroke();
+    } else {
+      // 锁钩饵：金色锁形亮片，钩尖从锁身下方穿过。
+      ctx.fillStyle = "#f5c85a";
+      ctx.strokeStyle = "#b4801c";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(0, 1, 8, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = "#ffe9a3";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, -2, 4.2, Math.PI, 0);
+      ctx.stroke();
+      ctx.fillStyle = "#8a5c13";
+      ctx.beginPath();
+      ctx.arc(0, 1, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(-0.6, 1, 1.2, 2.6);
+      ctx.fillStyle = "rgba(255,255,255,0.9)";
+      ctx.beginPath();
+      ctx.arc(-3, -1, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(-4.5, -1);
+      ctx.lineTo(-1.5, -1);
+      ctx.moveTo(-3, -2.5);
+      ctx.lineTo(-3, 0.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   /** 商店假饵卡上的饵料图标：放大版，随等级变化，和水里钩上的饵同源。 */
   drawLureIcon(cx, cy, scale = 1) {
     const ctx = this.ctx;
@@ -10939,84 +11425,18 @@ export class FishingGame {
     ctx.restore();
   }
 
-  /** 只在 HUD 上留一个道具倒计时状态，释放入口在左侧道具栏。 */
-  drawItemStatus() {
-    if (this.popup || this.phase === "landing" || this.phase === "result") return;
-    const items = [];
-    if (this.attractT > 0) items.push({ label: `诱鱼 ${Math.ceil(this.attractT)}s`, color: "#7ee0a8" });
-    if (this.sonarT > 0) items.push({ label: `声呐 ${Math.ceil(this.sonarT)}s`, color: "#8ec8ff" });
-    if (!items.length) return;
-    const ctx = this.ctx;
-    const gap = 6;
-    const widths = items.map((item) => this.measure(item.label, 11) + 26);
-    const total = widths.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
-    let x = (W - total) / 2;
-    const y = this.H - 188;
-    items.forEach((item, i) => {
-      const w = widths[i];
-      ctx.save();
-      ctx.shadowColor = "rgba(4, 38, 66, 0.28)";
-      ctx.shadowBlur = 8;
-      ctx.fillStyle = "rgba(255,255,255,0.92)";
-      roundRect(ctx, x, y, w, 22, 11);
-      ctx.fill();
-      ctx.restore();
-      ctx.fillStyle = item.color;
-      ctx.beginPath();
-      ctx.arc(x + 11, y + 11, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-      this.text(item.label, x + 19, y + 11, 11, INK, "left", w - 23);
-      x += w + gap;
-    });
-  }
-
-  /** 道具释放瞬间：从道具栏扩散的彩色光环 + 上浮的亮点，让"用了"一眼可见。 */
-  drawItemBurst() {
-    const ctx = this.ctx;
-    const b = this.itemBurst;
-    const p = clamp(b.t / 0.9, 0, 1);
-    const attract = b.id === "attract";
-    const color = attract ? "126, 226, 160" : "142, 200, 255";
-    ctx.save();
-    for (let i = 0; i < 3; i += 1) {
-      const local = clamp(p * 1.5 - i * 0.16, 0, 1);
-      if (local <= 0) continue;
-      ctx.globalAlpha = (1 - local) * 0.6;
-      ctx.strokeStyle = `rgba(${color},0.9)`;
-      ctx.lineWidth = 3 - local * 1.5;
-      ctx.beginPath();
-      ctx.arc(b.x + 20, b.y + 20, 12 + local * 120, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1 - p;
-    ctx.fillStyle = `rgba(${color},0.95)`;
-    for (let i = 0; i < 10; i += 1) {
-      const a = i * Math.PI / 5 + b.t * 2;
-      const r = 28 + p * 90;
-      ctx.beginPath();
-      ctx.arc(b.x + 20 + Math.cos(a) * r, b.y + 20 + Math.sin(a) * r - p * 24, 2.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.font = "bold 14px sans-serif";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = `rgba(${color},1)`;
-    ctx.fillText(attract ? "诱鱼 +" : "声呐 +", b.x + 52, b.y - p * 40);
-    ctx.restore();
-  }
-
   /**
    * 诱鱼剂特效：像撒一把晶莹的粉末，细闪从钩的上方飘落、聚在鱼钩附近，
    * 吸引稀有以上的生物；粉末贯穿整个读秒全程清晰可见，只在最后归零前才快速消散。
-   * 咬钩、收线期间照样亮着——底部倒计时还在，钩上就必须有余光，直到时间到。
+   * 咬钩、收线期间照样亮着——倒计时未归零，钩上就必须有余光，直到时间到。
    */
   drawAttractFx() {
-    if (this.attractT <= 0 || !this.hook) return;
+    if ((this.itemT?.attract ?? 0) <= 0 || !this.hook) return;
     const ctx = this.ctx;
     const hx = this.hook.x;
     const hy = this.hook.y;
     // 只在最后 0.4 秒才快速淡出，其余全程保持满亮度——粉末应当伴随读秒一直存在。
-    const life = clamp(this.attractT / 0.4, 0, 1);
+    const life = clamp((this.itemT?.attract ?? 0) / 0.4, 0, 1);
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
 
@@ -11060,35 +11480,12 @@ export class FishingGame {
     ctx.restore();
   }
 
-  /** 声呐：短暂圈出当前鱼群里体型最大的那条，并向外扩散声波。 */
-  drawSonar() {
-    if (this.sonarT <= 0 || !this.fish.length) return;
-    let target = this.fish[0];
-    for (const fish of this.fish) {
-      if (fish.def.displayWidth > target.def.displayWidth) target = fish;
-    }
-    const ctx = this.ctx;
-    const pulse = 1 + Math.sin(this.time * 8) * 0.12;
-    ctx.save();
-    for (let i = 0; i < 2; i += 1) {
-      const p = (this.time * 0.9 + i * 0.5) % 1;
-      ctx.globalAlpha = (1 - p) * 0.5;
-      ctx.strokeStyle = "#ffe98a";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.arc(target.x, target.y, 24 + p * 58, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = "rgba(255, 236, 130, 0.95)";
-    ctx.lineWidth = 2.4;
-    ctx.setLineDash([6, 5]);
-    ctx.beginPath();
-    ctx.arc(target.x, target.y, 34 * pulse, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    this.text("大鱼", target.x, target.y - 46, 12, "#fff3b4", "center");
-    ctx.restore();
+  /**
+   * 只有诱鱼剂是"撒出去"的粉层特效；其它鱼饵是挂在钩上的实物，
+   * 外观由 drawHookBait() 切换，不再在水里飘一圈跟诱鱼剂撞脸的粒子。
+   */
+  drawBaitFx() {
+    this.drawAttractFx();
   }
 
   drawPill(x, y, w, h, alpha) {
@@ -11228,6 +11625,7 @@ export class FishingGame {
     else if (this.phase === "dropping") label = "钩下沉中…";
     else if (this.phase === "idle" || this.phase === "casting") label = "抛钩";
     else if (this.phase === "waiting") label = "重抛";
+    else if (this.phase === "reeling") label = "收钩中…";
     else if (this.phase === "bite") label = "按住收线";
     else if (tug) {
       if (!this.holding) label = "按住收线";
@@ -11242,7 +11640,7 @@ export class FishingGame {
     if (!busy) {
       // 按住且没在挣扎时按钮变绿，表示「正在上鱼」。
       const rising = tug && this.holding && !this.tug?.struggling;
-      this.drawGoldButton("cast", label, bx, by, bw, bh, this.phase !== "intro", rising);
+      this.drawGoldButton("cast", label, bx, by, bw, bh, this.phase !== "intro" && this.phase !== "reeling", rising);
     }
 
     if (tug) {
@@ -12306,9 +12704,9 @@ export class FishingGame {
       const next = Math.max(9, size * (maxWidth / ctx.measureText(value).width));
       ctx.font = `600 ${next}px "PingFang SC", "Microsoft YaHei", sans-serif`;
     }
-    ctx.fillStyle = "rgba(30,85,125,0.38)";
+    ctx.fillStyle = "rgba(92,58,30,0.42)";
     ctx.fillText(value, x + 0.7, y + 0.9);
-    ctx.fillStyle = "#fff3cc";
+    ctx.fillStyle = "#ffe6a0";
     ctx.fillText(value, x, y);
     ctx.restore();
   }

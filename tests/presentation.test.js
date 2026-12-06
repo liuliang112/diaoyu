@@ -551,6 +551,14 @@ test("传说/神话嘴锚点按贴图实测，人鱼不会和钩尖离得很远"
   assert.deepEqual(mouthAnchor("cre_leviathan"), { x: 0.94, y: 0.34 });
   assert.deepEqual(mouthAnchor("cre_humpback"), { x: 0.07, y: 0.42 });
   assert.deepEqual(mouthAnchor("cre_orca"), { x: 0.94, y: 0.52 });
+  // 侧视瑞兽/神鱼的嘴在右下，不能沿用通用 0.42 中线：
+  // 否则钩尖落在额头/鹿角，鱼线从上方穿过整张脸和身体。
+  assert.deepEqual(mouthAnchor("cre_coralkirin"), { x: 0.92, y: 0.58 });
+  assert.deepEqual(mouthAnchor("cre_duskserpent"), { x: 0.90, y: 0.55 });
+  assert.deepEqual(mouthAnchor("cre_starchart"), { x: 0.91, y: 0.57 });
+  for (const key of ["cre_coralkirin", "cre_duskserpent", "cre_starchart"]) {
+    assert.ok(mouthAnchor(key).y > 0.5, `${key} 嘴锚点落在下半张脸，不再穿头`);
+  }
   // 普通侧身鱼仍用通用嘴位。
   assert.deepEqual(mouthAnchor("fish_clownfish", false), { x: 0.08, y: 0.42 });
 });

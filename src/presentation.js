@@ -724,6 +724,11 @@ export function swimSpec(colorKey = "") {
  */
 const CREATURE_MOUTHS = {
   mermaid: { x: 0.70, y: 0.33 },
+  // 水平侧视瑞兽/神鱼的嘴在头部右下，不是通用侧身鱼的 0.42 中线：
+  // 通用锚点会把钩尖抬到额头/鹿角处，鱼线从上方一路穿过脸和身体。
+  coralkirin: { x: 0.92, y: 0.58 },
+  duskserpent: { x: 0.90, y: 0.55 },
+  starchart: { x: 0.91, y: 0.57 },
   coralfairy: { x: 0.70, y: 0.38 },
   coralqueen: { x: 0.50, y: 0.36 },
   kraken: { x: 0.62, y: 0.42 },

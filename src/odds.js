@@ -4,60 +4,88 @@
  * 设计原则：
  * 1. 咬钩、鱼种、收线是三段独立判定，装备与道具各管自己那一段，不互相串味；
  * 2. 概率只做「加权」和「小幅增益」，永不保底必咬、必上鱼；
- * 3. 声呐标记大鱼并提高稀有权重；诱鱼剂通过晶莹诱鱼粉吸引稀有及以上的鱼，并加快咬钩、增加鱼量；
+ * 3. 五种鱼饵各有分工：诱鱼剂综合、红虫快咬、磷虾聚群、肝饵搏稀有、锁钩饵防滑；
  * 4. 所有数字都能在商店「概率」页看到，避免玩家靠猜。
  */
 import { BODY_SIZES, TIER_RANK, effectiveWeight, fishForSea, levelDef } from "./config.js";
-import { GEAR_MAX_LEVEL, gearEffects } from "./progression.js";
+import { GEAR_MAX_LEVEL, gearEffects, ITEM_DEFS } from "./progression.js";
 import { tugProfile } from "./tug.js";
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const round4 = (value) => Math.round(value * 10000) / 10000;
 
-/** 道具在这三段判定里的明确作用。 */
+/** 每种鱼饵都填满同一组字段，汇总时无需写 if 链，新增鱼饵也不用改判定函数。 */
+const bait = (overrides) => ({
+  duration: 20,
+  bite: 0,          // 咬钩率加成（可为负，肝饵用"慢咬"换稀有）
+  waitScale: 1,     // 咬钩等待倍率，多个同生效时取最小值
+  fishAdd: 0,       // 鱼群数量加成
+  rareBonus: 0,
+  legendBonus: 0,
+  mythBonus: 0,
+  smallBonus: 0,
+  midBonus: 0,
+  catchBoost: 0,
+  escapeResist: 0,
+  ...overrides,
+});
+
+/** 鱼饵在这三段判定里的明确作用。 */
 export const ITEM_ODDS = {
-  attract: {
-    duration: 20,       // 释放后持续 20 秒
-    bite: 0.3,          // 咬钩率 +30%
-    waitScale: 0.55,    // 咬钩等待时间 ×0.55
-    fishAdd: 5,         // 鱼群从 9 条增到 14 条
-    rareBonus: 0.26,    // 晶莹诱鱼粉吸引稀有及以上的鱼，权重 +26%
-    catchBoost: 0.3,    // 出水区上鱼率权重 +30%
-    escapeResist: 0.22, // 出水区脱钩率 -22%
-  },
-  sonar: {
-    duration: 12,       // 释放后持续 12 秒
-    rareBonus: 0.24,    // 声呐精准标记，大鱼/神话/传说鱼权重 +24%
-    catchBoost: 0.22,
-    escapeResist: 0.18,
-  },
+  attract: bait({
+    duration: 20, bite: 0.3, waitScale: 0.55, fishAdd: 5,
+    rareBonus: 0.26, catchBoost: 0.3, escapeResist: 0.22,
+  }),
+  redworm: bait({
+    duration: 18, bite: 0.22, waitScale: 0.68, fishAdd: 2, catchBoost: 0.08,
+  }),
+  shrimp: bait({
+    duration: 20, bite: 0.12, fishAdd: 6, smallBonus: 0.3, midBonus: 0.3,
+  }),
+  liver: bait({
+    duration: 18, bite: -0.08, rareBonus: 0.38, legendBonus: 0.12, mythBonus: 0.12, catchBoost: 0.18,
+  }),
+  lockbait: bait({
+    duration: 20, catchBoost: 0.38, escapeResist: 0.32,
+  }),
 };
 
-/** 当前生效的道具（局内由倒计时决定；商店预览时可手动传入）。 */
-export function activeItems({ attractT = 0, sonarT = 0 } = {}) {
-  return { attract: attractT > 0, sonar: sonarT > 0 };
+/** 当前生效的鱼饵（局内由倒计时决定；商店预览时可手动传入 id→true）。 */
+export function activeItems(state = {}) {
+  const timers = state?.itemT || {};
+  const out = {};
+  for (const def of ITEM_DEFS) {
+    const left = timers[def.id] ?? state?.[`${def.id}T`] ?? 0;
+    if (left > 0) out[def.id] = true;
+  }
+  return out;
 }
 
-/** 鱼种抽取用的加成：装备 + 诱鱼剂 + 声呐的稀有加权（稀有及以上的鱼都受用）。 */
+/** 汇总所有生效鱼饵在某一项上的加成，未填字段按 0 处理。 */
+const itemEffectSum = (items, key) => ITEM_DEFS.reduce(
+  (sum, def) => sum + (items[def.id] ? Number(ITEM_ODDS[def.id]?.[key]) || 0 : 0), 0);
+
+/** 鱼种抽取用的加成：装备 + 所有生效鱼饵的稀有权重。 */
 export function speciesEffects(save, items = {}) {
   const base = gearEffects(save);
-  const rareBonus = base.rareBonus
-    + (items.attract ? ITEM_ODDS.attract.rareBonus : 0)
-    + (items.sonar ? ITEM_ODDS.sonar.rareBonus : 0);
-  // 归一到 4 位，避免叠加道具后浮点尾差（如 0.28 → 0.2800000000000001）。
-  return { ...base, rareBonus: Math.round(rareBonus * 10000) / 10000 };
+  // 归一到 4 位，避免叠加鱼饵后浮点尾差（如 0.28 → 0.2800000000000001）。
+  return {
+    ...base,
+    rareBonus: round4(base.rareBonus + itemEffectSum(items, "rareBonus")),
+    legendBonus: round4((base.legendBonus || 0) + itemEffectSum(items, "legendBonus")),
+    mythBonus: round4((base.mythBonus || 0) + itemEffectSum(items, "mythBonus")),
+    smallBonus: round4(itemEffectSum(items, "smallBonus")),
+    midBonus: round4(base.midBonus + itemEffectSum(items, "midBonus")),
+  };
 }
 
-/** 收线判定用的加成：装备 + 两个道具的上鱼/防滑。 */
+/** 收线判定用的加成：装备 + 所有生效鱼饵的上鱼/防滑。 */
 export function tugEffects(save, items = {}) {
   const base = gearEffects(save);
   return {
     ...base,
-    catchBoost: base.catchBoost
-      + (items.attract ? ITEM_ODDS.attract.catchBoost : 0)
-      + (items.sonar ? ITEM_ODDS.sonar.catchBoost : 0),
-    escapeResist: base.escapeResist
-      + (items.attract ? ITEM_ODDS.attract.escapeResist : 0)
-      + (items.sonar ? ITEM_ODDS.sonar.escapeResist : 0),
+    catchBoost: round4(base.catchBoost + itemEffectSum(items, "catchBoost")),
+    escapeResist: round4(base.escapeResist + itemEffectSum(items, "escapeResist")),
   };
 }
 
@@ -95,24 +123,28 @@ export function snapOdds(fish, save = {}) {
   };
 }
 
-/** 咬钩率：海域基础 + 鱼竿 + 诱鱼剂，上限 95%，仍会空钩。 */
+/** 咬钩率：海域基础 + 鱼竿 + 生效鱼饵，上限 95%，仍会空钩。 */
 export function biteOdds(save, levelId, items = {}) {
   const def = levelDef(levelId);
   const base = def.biteChance;
   const gear = gearEffects(save).biteBonus;
-  const item = items.attract ? ITEM_ODDS.attract.bite : 0;
+  const item = round4(itemEffectSum(items, "bite"));
+  // 同时吃多种饵时等待倍率取最短的那个，不连乘（避免 0.55×0.68 变得不合理）。
+  const scales = ITEM_DEFS.filter((d) => items[d.id])
+    .map((d) => ITEM_ODDS[d.id].waitScale)
+    .filter((v) => v < 1);
   return {
     base,
     gear,
     item,
     chance: clamp(base + gear + item, 0, 0.95),
-    waitScale: items.attract ? ITEM_ODDS.attract.waitScale : 1,
-    fishCount: 9 + (items.attract ? ITEM_ODDS.attract.fishAdd : 0),
+    waitScale: scales.length ? Math.min(...scales) : 1,
+    fishCount: 9 + itemEffectSum(items, "fishAdd"),
   };
 }
 
 /**
- * 当前海域每种生物的实际抽中概率（已含关卡推进、装备与声呐加权）。
+ * 当前海域每种生物的实际抽中概率（已含关卡推进、装备与鱼饵加权）。
  * 和 config.pickFish 用同一套权重公式，保证显示出来的数字就是真实概率。
  */
 export function speciesOdds(save, levelId, items = {}) {
@@ -124,6 +156,7 @@ export function speciesOdds(save, levelId, items = {}) {
     else if (fish.tier === "legend") weight *= 1 + effects.rareBonus + (effects.legendBonus || 0);
     else if (fish.tier === "myth") weight *= 1 + effects.rareBonus + (effects.mythBonus || 0);
     else if (fish.tier === "mid") weight *= 1 + effects.midBonus;
+    else if (fish.tier === "small") weight *= 1 + (effects.smallBonus || 0);
     return { fish, weight };
   });
   const total = list.reduce((sum, item) => sum + item.weight, 0) || 1;
@@ -154,7 +187,7 @@ export function catchOdds(save, levelId, items = {}) {
 /** 商店「概率」页用的一组可读数据：基础值与带道具值并列。 */
 export function oddsSummary(save, levelId) {
   const plainItems = {};
-  const allItems = { attract: true, sonar: true };
+  const allItems = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, true]));
   const bite = biteOdds(save, levelId, plainItems);
   const biteWithItems = biteOdds(save, levelId, allItems);
   const species = speciesOdds(save, levelId, plainItems);

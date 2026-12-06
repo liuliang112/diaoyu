@@ -5,6 +5,7 @@ import {
   DAILY_DEFS,
   DEX_FRAMES,
   GEAR_DEFS,
+  ITEM_DEFS,
   buyDecor,
   buyFrame,
   buyGear,
@@ -14,6 +15,7 @@ import {
   claimReward,
   claimable,
   emptyProgress,
+  equipItem,
   equippedSkin,
   gearCost,
   gearEffects,
@@ -35,24 +37,69 @@ function fresh(coins = 1000) {
 test("新存档带齐装备、道具、皮肤、鱼缸和任务字段", () => {
   const save = fresh();
   assert.equal(save.gear.rod, 0);
-  assert.deepEqual(save.items, { attract: 0, sonar: 0 });
+  for (const def of ITEM_DEFS) assert.ok(Number.isInteger(save.items[def.id]), `${def.name} 字段齐全`);
+  assert.equal(save.items.redworm, 1, "新玩家默认永久拥有红虫");
+  assert.equal(save.equippedBait, "redworm", "新玩家默认用红虫");
+  assert.equal(save.starterBaitV2, true, "新存档标记新手礼包已发");
   assert.equal(save.skins.equipped.rod, "classic");
   assert.deepEqual(save.tank.bgs, ["sand"]);
   assert.equal(save.dexFrame, "classic");
   for (const def of GEAR_DEFS) assert.equal(gearCost(def.id, 0), 40);
 });
 
+test("下架的声呐按原价折现，旧存档不残留已下架道具", () => {
+  const save = mergeProgress({ coins: 100, caught: {}, cleared: {} }, {
+    items: { attract: 2, sonar: 3 },
+  });
+  assert.equal(save.coins, 175, "3 个声呐按 25 金币/个折现");
+  assert.equal(save.items.sonar, undefined, "声呐不再出现在道具栏");
+  assert.equal(save.items.attract, 1, "在售鱼饵数量归一为永久拥有");
+  for (const def of ITEM_DEFS) assert.ok([0, 1].includes(save.items[def.id]), `${def.name} 拥有标记合法`);
+});
+
+test("老存档里拥有过的鱼饵装备会被保留，数量归一为永久拥有", () => {
+  const save = mergeProgress({ coins: 100, caught: {}, cleared: {} }, {
+    items: { redworm: 2, sonar: 1 },
+    equippedBait: "redworm",
+  });
+  assert.equal(save.items.redworm, 1, "有库存的饵归一为永久拥有");
+  assert.equal(save.equippedBait, "redworm", "出海仍用红虫");
+  assert.equal(save.coins, 125, "声呐仍然折现");
+
+  const powder = mergeProgress({ coins: 0, caught: {}, cleared: {} }, {
+    items: { attract: 3 },
+    equippedBait: "attract",
+  });
+  assert.equal(powder.equippedBait, "attract", "买断制诱鱼剂也能作为默认饵");
+  assert.equal(powder.items.attract, 1, "诱鱼剂归一为永久拥有");
+});
+
 test("旧存档缺字段时能迁移，脏数据被夹紧", () => {
   const save = mergeProgress({ coins: 12, caught: { blue: 2 }, cleared: {} }, {
     gear: { rod: 99, hook: -3 },
     items: { attract: 5 },
+    equippedBait: "liver",
     skins: { owned: { rod: ["gold", "hack"] }, equipped: { rod: "hack" } },
     tank: { decor: ["coral", "fake"], bg: "nope" },
   });
   assert.equal(save.coins, 12, "金币不受迁移影响");
   assert.equal(save.gear.rod, 10);
   assert.equal(save.gear.hook, 0);
-  assert.equal(save.items.attract, 5);
+  assert.equal(save.items.attract, 1, "诱鱼剂归一为永久拥有");
+  assert.equal(save.equippedBait, "attract", "只有诱鱼剂时默认用它");
+
+  const legacy = mergeProgress(fresh(), {
+    coins: 116000, cleared: { 14: true },
+    items: { attract: 0, redworm: 0, shrimp: 0, liver: 0, lockbait: 0 },
+    equippedBait: null,
+  });
+  assert.equal(legacy.items.redworm, 1, "全空老存档补永久红虫");
+  assert.equal(legacy.equippedBait, "redworm", "默认用红虫");
+  const marked = mergeProgress(fresh(), {
+    items: { attract: 0, redworm: 0, shrimp: 0, liver: 0, lockbait: 0 },
+    equippedBait: null, starterBaitV2: true,
+  });
+  assert.equal(marked.items.redworm, 0, "已结算过的老存档不再重复补发");
   assert.deepEqual(save.skins.owned.rod, ["classic", "gold"], "非法皮肤被过滤");
   assert.equal(save.skins.equipped.rod, "classic", "未拥有的皮肤不会生效");
   assert.deepEqual(save.tank.decor, ["coral"]);
@@ -125,15 +172,45 @@ test("装备只改变本海域内稀有鱼权重，不会串味", () => {
   void FISH;
 });
 
-test("道具购买扣金币，使用扣数量", () => {
-  const save = fresh(200);
-  assert.equal(buyItem(save, "attract").ok, true);
-  assert.equal(save.items.attract, 1);
-  assert.equal(save.coins, 170);
-  assert.equal(useItem(save, "attract").ok, true);
-  assert.equal(save.items.attract, 0);
-  assert.equal(useItem(save, "attract").ok, false);
+test("商店买断：扣金币永久拥有，买了即默认使用，不再消耗", () => {
+  const save = fresh(1000);
+  save.items.redworm = 0;
+  save.equippedBait = null;
+  const price = ITEM_DEFS.find((d) => d.id === "redworm").cost;
+  assert.equal(buyItem(save, "redworm").ok, true);
+  assert.equal(save.items.redworm, 1, "买下即永久拥有");
+  assert.equal(save.coins, 1000 - price, "只扣一次买断价");
+  assert.equal(save.equippedBait, "redworm", "买了就默认用它");
+  assert.equal(useItem(save, "redworm").ok, true);
+  assert.equal(save.items.redworm, 1, "出海不消耗鱼饵");
+  assert.equal(save.equippedBait, "redworm", "装备不会因出海被清空");
+  assert.equal(buyItem(save, "redworm").ok, false, "已拥有不能重复付款");
   assert.equal(buyItem(save, "unknown").ok, false);
+});
+
+test("买新饵自动换上，也能在商店点使用切回旧饵", () => {
+  const save = fresh(2000);
+  buyItem(save, "redworm");
+  const first = buyItem(save, "shrimp");
+  assert.equal(first.ok, true);
+  assert.equal(save.equippedBait, "shrimp", "买了哪种就默认用哪种");
+  assert.match(first.msg, /出海默认使用/);
+  assert.equal(save.items.shrimp, 1, "新饵永久拥有");
+  assert.equal(equipItem(save, "redworm").ok, true, "商店可切回旧饵");
+  assert.equal(save.equippedBait, "redworm");
+  assert.equal(equipItem(save, "liver").ok, false, "没买的饵不能装备");
+  assert.equal(save.equippedBait, "redworm");
+  assert.equal(equipItem(save, "none").ok, false);
+});
+
+test("诱鱼剂买下也走买断制，并成为默认饵", () => {
+  const save = fresh(2000);
+  save.items.redworm = 0;
+  save.equippedBait = null;
+  const result = buyItem(save, "attract");
+  assert.equal(save.equippedBait, "attract", "买了诱鱼剂也默认用它");
+  assert.match(result.msg, /出海默认使用/);
+  assert.equal(save.items.attract, 1);
 });
 
 test("皮肤购买即装备，重复点击只是切换，未拥有不能装备", () => {

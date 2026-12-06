@@ -54,11 +54,24 @@ export const GEAR_DEFS = [
   },
 ];
 
-/** 一次性道具：只在单局海里生效，用完即消耗。 */
+/**
+ * 一次性鱼饵道具：只在单局海里生效，用完即消耗。
+ * 每种饵都有明确分工，分别作用在咬钩、鱼种、收线三段判定上：
+ * attract 综合（局内保留按钮手动撒）、redworm 经济快咬、shrimp 聚群刷图鉴、liver 专攻稀有、lockbait 防脱钩。
+ * color/short 同时供商店卡片、装备状态和水下余光使用，避免多处各写一套。
+ */
+// 鱼饵为商店买断制：价格一次性偏高，买下即永久拥有、不再消耗；
+// 买了哪种就默认挂哪种，随时可在商店切换。数值只描述生效时的加成，不写"秒数消耗"。
 export const ITEM_DEFS = [
-  { id: "attract", name: "诱鱼剂", cost: 30, desc: "20 秒内鱼群变多、咬钩更快" },
-  { id: "sonar", name: "声呐鱼探", cost: 25, desc: "12 秒标出鱼群里最大的那条" },
+  { id: "attract",  name: "诱鱼剂",   cost: 400, desc: "鱼群变多、咬钩更快", short: "诱鱼", color: "#7ee0a8", toast: "诱鱼剂生效：鱼群变多，稀有更易上钩！", reaction: "撒把晶莹诱鱼粉！" },
+  { id: "redworm",  name: "红虫活饵", cost: 260, desc: "咬钩大幅提速", short: "红虫", color: "#ff7a5c", toast: "红虫活饵：咬钩大幅提速！", reaction: "挂上鲜活红虫！" },
+  { id: "shrimp",   name: "磷虾香饵", cost: 380, desc: "鱼群+6，小鱼更聚拢", short: "磷虾", color: "#ffb37a", toast: "磷虾香饵：鱼群+6，小鱼更聚拢！", reaction: "撒一把磷虾碎！" },
+  { id: "liver",    name: "深海肝饵", cost: 560, desc: "专攻稀有，但咬钩变慢", short: "肝饵", color: "#b08cff", toast: "深海肝饵：稀有以上权重提升！", reaction: "换上深海肝饵！" },
+  { id: "lockbait", name: "锁钩饵",   cost: 460, desc: "上鱼更稳、脱钩更少", short: "锁钩", color: "#ffd15c", toast: "锁钩饵：上鱼更稳，不易脱钩！", reaction: "钩紧了，别想跑！" },
 ];
+
+/** 旧版声呐已下架，老存档里的存量按原价折现，避免玩家资产凭空蒸发。 */
+export const REMOVED_ITEM_REFUND = { sonar: 25 };
 
 /** 外观皮肤：纯装饰，不影响任何数值。 */
 export const SKIN_SETS = {
@@ -93,7 +106,8 @@ export const SKIN_SETS = {
     ],
   },
   bait: {
-    name: "鱼饵",
+    // 道具页现在就叫「鱼饵」（消耗品），这里改成「饵外观」避免两个页面同名混淆。
+    name: "饵外观",
     skins: [
       { id: "classic", name: "红虫", cost: 0, color: "#ff7a5c", accent: "#b8402f", glow: "rgba(255,170,140,0.5)" },
       { id: "lime", name: "荧光青", cost: 120, color: "#7fe08a", accent: "#2f9a55", glow: "rgba(150,255,180,0.62)" },
@@ -169,7 +183,12 @@ export function emptyProgress() {
   }
   return {
     gear: { rod: 0, hook: 0, line: 0, lure: 0 },
-    items: { attract: 0, sonar: 0 },
+    // 鱼饵买断制：items 里的值只表示"是否已永久拥有"(1/0)，不再代表数量。
+    // 新玩家默认永久拥有红虫并挂上，开局就有饵可用。
+    items: { ...Object.fromEntries(ITEM_DEFS.map((def) => [def.id, 0])), redworm: 1 },
+    equippedBait: "redworm",
+    // 老标记保留兼容；永久制下不再有"补发消耗品"的概念。
+    starterBaitV2: true,
     skins: { owned, equipped },
     dexFrame: "classic",
     dexOwned: ["classic"],
@@ -187,7 +206,31 @@ export function mergeProgress(save, raw) {
   const gear = src.gear && typeof src.gear === "object" ? src.gear : {};
   for (const def of GEAR_DEFS) out.gear[def.id] = clampInt(gear[def.id], 0, GEAR_COSTS.length);
   const items = src.items && typeof src.items === "object" ? src.items : {};
-  for (const def of ITEM_DEFS) out.items[def.id] = clampInt(items[def.id], 0, 999);
+  // 下架道具折现：只认旧存档里的数量，折算后不再出现在 items 里。
+  let refund = 0;
+  for (const [id, price] of Object.entries(REMOVED_ITEM_REFUND)) {
+    refund += clampInt(items[id], 0, 999) * price;
+  }
+  if (refund > 0) out.coins = Math.max(0, Number(out.coins) || 0) + refund;
+  // 买断制：老存档里数量 > 0 的饵一律视为"已永久拥有"(1)，不再保留消耗数量。
+  const hasItems = !!(src.items && typeof src.items === "object");
+  if (hasItems) {
+    out.items = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, clampInt(items[def.id], 0, 999) > 0 ? 1 : 0]));
+  }
+  // 当前装备：只认已拥有的饵；旧档挂在诱鱼剂上的"假装备"也保留为合法装备
+  // （买断制下诱鱼剂同样可以挂上自动生效），不再像消耗制那样清掉。
+  const ownedIds = ITEM_DEFS.filter((def) => out.items[def.id] > 0).map((def) => def.id);
+  out.equippedBait = hasItems
+    ? (src.equippedBait && ownedIds.includes(src.equippedBait) ? src.equippedBait : (ownedIds[0] || null))
+    : out.equippedBait;
+  if (out.equippedBait && !(out.items[out.equippedBait] > 0)) out.equippedBait = null;
+  // 老存档一种饵都没有：一次性送红虫永久拥有，避免开局空钩。
+  const starterGranted = src.starterBaitV2 === true;
+  if (!starterGranted && ownedIds.length === 0) {
+    out.items.redworm = 1;
+    out.equippedBait = "redworm";
+  }
+  out.starterBaitV2 = true;
 
   const skinSrc = src.skins && typeof src.skins === "object" ? src.skins : {};
   const ownedSrc = skinSrc.owned && typeof skinSrc.owned === "object" ? skinSrc.owned : {};
@@ -296,19 +339,37 @@ export function gearEffects(save) {
   };
 }
 
-export function buyItem(save, id, qty = 1) {
+/**
+ * 商店买断：一次付款永久拥有，不再有数量/补货。
+ * 买了哪种就默认挂哪种出海——用户明确要求"买了谁就默认用哪种"，
+ * 想换再在商店点对应饵的「使用」。已拥有的不允许重复付款。
+ */
+export function buyItem(save, id) {
   const def = ITEM_DEFS.find((item) => item.id === id);
   if (!def) return { ok: false, msg: "没有这个道具" };
-  const cost = def.cost * qty;
-  if (save.coins < cost) return { ok: false, msg: "金币不够" };
-  save.coins -= cost;
-  save.items[id] = (save.items[id] || 0) + qty;
-  return { ok: true, msg: `买了 ${qty} 个${def.name}` };
+  if (save.items[id] > 0) return { ok: false, msg: `${def.name}已经永久拥有了` };
+  if (save.coins < def.cost) return { ok: false, msg: "金币不够" };
+  save.coins -= def.cost;
+  save.items[id] = 1;
+  save.equippedBait = id;
+  return { ok: true, msg: `${def.name}已永久拥有，出海默认使用`, autoEquipped: true };
 }
 
+/** 商店里切换出海默认使用的鱼饵；只有已永久拥有的饵可以切换。 */
+export function equipItem(save, id) {
+  const def = ITEM_DEFS.find((item) => item.id === id);
+  if (!def) return { ok: false, msg: "没有这个鱼饵" };
+  if (!(save.items[id] > 0)) return { ok: false, msg: "先在商店买下这个饵" };
+  save.equippedBait = id;
+  return { ok: true, msg: `已换上${def.name}，出海默认使用` };
+}
+
+/**
+ * 买断制下鱼饵不再消耗：这里只校验是否已拥有，不改库存。
+ * 保留函数签名供局内生效链路调用，语义从"扣一枚"变成"确认可用"。
+ */
 export function useItem(save, id) {
-  if (!(save.items[id] > 0)) return { ok: false, msg: "道具用完了，去商店买" };
-  save.items[id] -= 1;
+  if (!(save.items[id] > 0)) return { ok: false, msg: "还没买这个饵，去商店买" };
   return { ok: true, msg: ITEM_DEFS.find((d) => d.id === id)?.name || "道具" };
 }
 
