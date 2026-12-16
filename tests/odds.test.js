@@ -45,7 +45,7 @@ test("鱼种概率：按海域真实权重求和为 1，深海加成只在本海
     assert.ok(Math.abs(tierSum - 1) < 1e-9);
   }
   const base = speciesOdds(saveWith(), 1, {});
-  const boosted = speciesOdds(saveWith({ rod: 10, lure: 10 }), 1, { liver: true });
+  const boosted = speciesOdds(saveWith({ rod: 10 }), 1, { liver: true });
   assert.ok(boosted.byTier.legend > base.byTier.legend && boosted.byTier.myth > base.byTier.myth, "装备 + 深海肝饵提高传说/神话出现率");
   assert.ok(boosted.byTier.small < base.byTier.small, "加权只改变相对占比");
   assert.equal(boosted.sea, "shallow");
@@ -53,42 +53,41 @@ test("鱼种概率：按海域真实权重求和为 1，深海加成只在本海
   assert.ok(boosted.list.some((item) => isHighWeight(item.fish.tier) && item.chance > 0));
 });
 
-test("假饵满级对传说/神话单独加权，稀有以上文案不再名不副实", () => {
-  const mid = saveWith({ lure: 2 });
-  const max = saveWith({ lure: 10 });
-  const midEffects = speciesEffects(mid);
-  const maxEffects = speciesEffects(max);
-  assert.equal(midEffects.legendBonus, 0);
-  assert.equal(midEffects.mythBonus, 0);
-  assert.ok(maxEffects.legendBonus > 0 && maxEffects.mythBonus > 0);
+test("假饵渔具下架后，老存档残留等级不再改变传说/神话权重", () => {
+  const plain = saveWith();
+  const legacy = saveWith({ lure: 10 });
+  const plainEffects = speciesEffects(plain);
+  const legacyEffects = speciesEffects(legacy);
+  assert.equal(plainEffects.legendBonus, 0);
+  assert.equal(plainEffects.mythBonus, 0);
+  assert.deepEqual(legacyEffects, plainEffects, "gear.lure 不再参与鱼种抽取");
 
-  const base = speciesOdds(mid, 1, {});
-  const boosted = speciesOdds(max, 1, {});
-  assert.ok(boosted.byTier.rare > base.byTier.rare, "稀有基础权重也随假饵提升");
-  assert.ok(boosted.byTier.legend > base.byTier.legend, "传说满级额外受用");
-  assert.ok(boosted.byTier.myth > base.byTier.myth, "神话满级额外受用");
-  const rareGain = boosted.byTier.rare / base.byTier.rare;
-  const mythGain = boosted.byTier.myth / base.byTier.myth;
-  assert.ok(mythGain > rareGain, "神话的满级增幅高于普通稀有，升级收益明确");
+  const base = speciesOdds(plain, 1, {});
+  const boosted = speciesOdds(legacy, 1, {});
+  assert.deepEqual(boosted.byTier, base.byTier, "同一海域下老档假饵等级不改变任何稀有度占比");
+
+  // 传说/神话加权现在只来自深海肝饵，仍然是真实生效的功能。
+  const withLiver = speciesEffects(plain, { liver: true });
+  assert.ok(withLiver.legendBonus > 0 && withLiver.mythBonus > 0, "肝饵继续提供传说/神话加权");
 });
 
 test("深海肝饵的稀有权重只进鱼种抽取，不重复计入收线手感", () => {
-  const species = speciesEffects(saveWith({ rod: 2, lure: 1 }), { liver: true });
-  const tug = tugEffects(saveWith({ rod: 2, lure: 1 }), { liver: true });
+  const species = speciesEffects(saveWith({ rod: 2 }), { liver: true });
+  const tug = tugEffects(saveWith({ rod: 2 }), { liver: true });
   assert.ok(species.rareBonus > 0.3);
   assert.equal(tug.rareBonus, species.rareBonus - ITEM_ODDS.liver.rareBonus, "收线不需要稀有加权");
   assert.ok(tug.catchBoost > 0, "肝饵仍带一点上鱼加成");
-  const locked = tugEffects(saveWith({ rod: 2, lure: 1 }), { lockbait: true });
-  assert.ok(locked.escapeResist > 0, "防滑是锁钩饵的专属分工");
+  const locked = tugEffects(saveWith({ rod: 2 }), { corn: true });
+  assert.ok(locked.escapeResist > 0, "防滑是甜玉米粒的专属分工");
 });
 
 test("出水区：道具提高上鱼率、降低脱钩率，脱钩永不为负", () => {
   const plain = catchOdds(saveWith(), 70, {});
-  const withItems = catchOdds(saveWith(), 70, { attract: true, lockbait: true });
+  const withItems = catchOdds(saveWith(), 70, { attract: true, corn: true });
   assert.ok(withItems.land > plain.land);
   assert.ok(withItems.unhook < plain.unhook);
   assert.ok(withItems.struggleUnhook < plain.struggleUnhook);
-  const maxed = catchOdds(saveWith({ rod: 10, hook: 10, line: 10, lure: 10 }), 100, { attract: true, lockbait: true });
+  const maxed = catchOdds(saveWith({ rod: 10, hook: 10, line: 10, lure: 10 }), 100, { attract: true, corn: true });
   assert.ok(maxed.unhook >= 0, "脱钩率不能为负");
   assert.ok(maxed.land > 1, "上鱼权重可以大于 1，但最终仍是概率判定");
 });
@@ -126,10 +125,10 @@ test("每种鱼饵都有明确配置，供商店卡片与自动生效链路使�
     assert.ok(def.cost > 0 && def.desc && def.color && def.short, `${def.name} 的商店/图标信息齐全`);
   }
   assert.equal(ITEM_ODDS.attract.duration, 20);
-  assert.equal(ITEM_DEFS.length, 5, "道具页有五种定位不同的鱼饵");
+  assert.equal(ITEM_DEFS.length, 6, "道具页有六种定位不同的鱼饵");
 });
 
-test("五种鱼饵各管一段：红虫快咬、磷虾聚群、肝饵搏稀有、锁钩防滑", () => {
+test("六种鱼饵各管一段：红虫快咬、磷虾聚群、肝饵搏稀有、玉米防滑、小鱼搏神话", () => {
   const redworm = biteOdds(saveWith(), 1, { redworm: true });
   const shrimp = biteOdds(saveWith(), 1, { shrimp: true });
   const plain = biteOdds(saveWith(), 1, {});
@@ -142,17 +141,60 @@ test("五种鱼饵各管一段：红虫快咬、磷虾聚群、肝饵搏稀有�
   assert.ok(liverSpecies.rareBonus > shrimpSpecies.rareBonus, "肝饵专攻稀有");
   assert.ok(biteOdds(saveWith(), 1, { liver: true }).chance < plain.chance, "肝饵用慢咬换稀有");
 
-  const locked = tugEffects(saveWith(), { lockbait: true });
-  assert.equal(locked.escapeResist, ITEM_ODDS.lockbait.escapeResist, "锁钩饵只管防滑");
+  const locked = tugEffects(saveWith(), { corn: true });
+  assert.equal(locked.escapeResist, ITEM_ODDS.corn.escapeResist, "甜玉米粒只管防滑");
   assert.ok(locked.catchBoost > tugEffects(saveWith(), {}).catchBoost);
 });
 
-test("商店鱼饵价格是买断制高单价，文案不再写每秒消耗", () => {
+test("精灵小鱼专攻稀有与神话：权重加成全面高于肝饵，仍保留慢咬制衡", () => {
+  const minnow = speciesEffects(saveWith(), { minnow: true });
+  const liver = speciesEffects(saveWith(), { liver: true });
+  assert.ok(minnow.rareBonus > liver.rareBonus, "小鱼稀有加成高于肝饵");
+  assert.ok(minnow.legendBonus > liver.legendBonus, "小鱼传说加成高于肝饵");
+  assert.ok(minnow.mythBonus > liver.mythBonus, "小鱼神话加成高于肝饵");
+  assert.ok(ITEM_ODDS.minnow.bite < 0, "小鱼用略慢咬钩制衡高强度，不是无代价保底");
+  // 真实进抽鱼函数：小鱼神话权重高于肝饵。
+  const sea = levelDef(1).sea;
+  const minnowOdds = speciesOdds(saveWith(), 1, { minnow: true });
+  const liverOdds = speciesOdds(saveWith(), 1, { liver: true });
+  assert.ok(minnowOdds.byTier.myth >= liverOdds.byTier.myth,
+    `海域 ${sea} 里小鱼神话概率不低于肝饵`);
+});
+
+test("钩饵买断制高单价、诱鱼剂消耗品低价，均无秒数消耗文案", () => {
   for (const def of ITEM_DEFS) {
-    assert.ok(def.cost >= 200, `${def.name} 买断价格足够高`);
+    if (!def.consumable) assert.ok(def.cost >= 200, `${def.name} 买断价格足够高`);
     assert.ok(!/\d+秒/.test(def.desc), `${def.name} 文案不再承诺秒数消耗`);
     assert.ok(ITEM_ODDS[def.id], `${def.name} 仍有真实生效的概率配置`);
   }
+  const attract = ITEM_DEFS.find((d) => d.id === "attract");
+  assert.equal(attract.consumable, true, "诱鱼剂标记为消耗品");
+  assert.ok(attract.cost < 200, "诱鱼剂按个买，单价远低于买断钩饵");
+});
+
+test("五种买断钩饵价格按功效优先级递增，诱鱼剂是消耗品不参与排序", () => {
+  // 意图上的强弱：基础快咬 < 聚群刷图鉴 < 上鱼防滑 < 专攻稀有 < 稀有神话专精。
+  const order = ["redworm", "shrimp", "corn", "liver", "minnow"];
+  assert.deepEqual(ITEM_DEFS.slice(0, 5).map((def) => def.id), order, "买断钩饵顺序与功效强弱同序");
+  for (let i = 1; i < order.length; i += 1) {
+    const prev = ITEM_DEFS.find((def) => def.id === order[i - 1]);
+    const cur = ITEM_DEFS.find((def) => def.id === order[i]);
+    assert.ok(cur.cost > prev.cost, `${cur.name} 比 ${prev.name} 更贵`);
+  }
+  const costOf = (id) => ITEM_DEFS.find((def) => def.id === id).cost;
+  assert.equal(costOf("redworm"), 300);
+  assert.equal(costOf("shrimp"), 500);
+  assert.equal(costOf("corn"), 700);
+  assert.equal(costOf("liver"), 900);
+  assert.equal(costOf("minnow"), 1200, "精灵小鱼是最强的稀有神话专精饵，单价最高");
+  assert.equal(costOf("attract"), 60, "诱鱼剂按个买，单价最低");
+  // 诱鱼剂六边形综合收益仍是全场最高，只是改成按次购买而非买断。
+  const strength = (id) => {
+    const o = ITEM_ODDS[id];
+    return o.bite + o.fishAdd * 0.05 + o.rareBonus + o.catchBoost + o.escapeResist;
+  };
+  assert.ok(strength("attract") > strength("redworm"), "诱鱼剂综合收益高于基础饵");
+  assert.ok(strength("liver") > strength("shrimp"), "稀有专精收益高于聚群");
 });
 
 test("磷虾的小鱼加成真的进抽鱼函数，不是只在概率页显示", () => {
@@ -171,7 +213,8 @@ test("磷虾的小鱼加成真的进抽鱼函数，不是只在概率页显示",
 
 test("商店写的鱼群加成在水下停钩区同样兑现，不再被写死的 4/6 卡掉", () => {
   const g = Object.create(FishingGame.prototype);
-  g.save = saveWith();
+  // 无饵基线：买断钩饵走装备，默认红虫会永久生效，这里显式清空再逐个测。
+  g.save = { ...saveWith(), equippedBait: null };
   g.levelDef = levelDef(1);
   g.view = "under";
   g.phase = "waiting";
@@ -181,10 +224,16 @@ test("商店写的鱼群加成在水下停钩区同样兑现，不再被写死�
     .reduce((sum, def) => sum + speciesLimit(def), 0);
   const plain = g.communityTarget();
   for (const id of ["attract", "redworm", "shrimp"]) {
-    g.itemT = { [id]: ITEM_ODDS[id].duration };
+    if (id === "attract") {
+      g.itemT = { attract: ITEM_ODDS.attract.duration }; // 消耗品仍走倒计时
+    } else {
+      g.save.equippedBait = id; // 买断钩饵按装备永久生效
+      g.save.items[id] = 1;
+    }
     assert.equal(g.communityTarget() - plain, Math.min(ITEM_ODDS[id].fishAdd, capacity - plain),
       `${ITEM_DEFS.find((def) => def.id === id).name} 的鱼群加成真的多出鱼`);
     g.itemT = {};
+    g.save.equippedBait = null;
   }
 });
 

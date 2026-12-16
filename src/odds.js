@@ -4,7 +4,7 @@
  * 设计原则：
  * 1. 咬钩、鱼种、收线是三段独立判定，装备与道具各管自己那一段，不互相串味；
  * 2. 概率只做「加权」和「小幅增益」，永不保底必咬、必上鱼；
- * 3. 五种鱼饵各有分工：诱鱼剂综合、红虫快咬、磷虾聚群、肝饵搏稀有、锁钩饵防滑；
+ * 3. 六种鱼饵各有分工：诱鱼剂综合、红虫快咬、磷虾聚群、肝饵搏稀有、小鱼搏稀有神话、玉米粒防滑；
  * 4. 所有数字都能在商店「概率」页看到，避免玩家靠猜。
  */
 import { BODY_SIZES, TIER_RANK, effectiveWeight, fishForSea, levelDef } from "./config.js";
@@ -45,18 +45,35 @@ export const ITEM_ODDS = {
   liver: bait({
     duration: 18, bite: -0.08, rareBonus: 0.38, legendBonus: 0.12, mythBonus: 0.12, catchBoost: 0.18,
   }),
-  lockbait: bait({
+  // 精灵小鱼：顶级稀有专精，稀有/传说/神话权重全面高于肝饵，咬钩略慢作为制衡。
+  minnow: bait({
+    duration: 20, bite: -0.05, rareBonus: 0.55, legendBonus: 0.32, mythBonus: 0.42, catchBoost: 0.22,
+  }),
+  // 甜玉米粒：接替原锁钩饵的定位——挂钩牢、不易脱钩，纯收线端加成。
+  corn: bait({
     duration: 20, catchBoost: 0.38, escapeResist: 0.32,
   }),
 };
 
-/** 当前生效的鱼饵（局内由倒计时决定；商店预览时可手动传入 id→true）。 */
+/**
+ * 当前生效的鱼饵。
+ * - 买断钩饵：设为使用中即永久生效，视觉与数值都不再受局内倒计时影响。
+ * - 诱鱼剂是消耗品：撒一次限时生效，仍由 itemT 倒计时控制。
+ * 商店概率页可直接传 id→true 预览；`${id}T` 计时字段保留兼容老调用。
+ */
 export function activeItems(state = {}) {
   const timers = state?.itemT || {};
   const out = {};
   for (const def of ITEM_DEFS) {
+    if (def.consumable) {
+      const left = timers[def.id] ?? state?.[`${def.id}T`] ?? 0;
+      if (left > 0) out[def.id] = true;
+      continue;
+    }
+    const save = state?.save || {};
+    const equipped = save.equippedBait === def.id && (save.items?.[def.id] ?? 0) > 0;
     const left = timers[def.id] ?? state?.[`${def.id}T`] ?? 0;
-    if (left > 0) out[def.id] = true;
+    if (equipped || state?.[def.id] === true || left > 0) out[def.id] = true;
   }
   return out;
 }

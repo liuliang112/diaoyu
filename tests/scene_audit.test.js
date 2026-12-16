@@ -7,7 +7,7 @@ import { FISH, TEXTURE_FILES } from "../src/config.js";
 import { HOOK_EYE, HOOK_TIP, anglerForeground, grabAnchor, isDirectionalSwimmer, isGrabCreature, mouthAnchor, reelFishOrientation, swimArtFacing, swimSpec } from "../src/presentation.js";
 import { FishingGame } from "../src/game.js";
 import { ITEM_DEFS, emptyProgress } from "../src/progression.js";
-import { ITEM_ODDS } from "../src/odds.js";
+import { ITEM_ODDS, activeItems } from "../src/odds.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const ART = { width: 400, height: 260 };
@@ -868,7 +868,7 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
   assert.ok(!shop.includes('id: "odds"'), "概率页签已移除");
   assert.ok(shop.includes('const hints = {'), "每页共用固定说明行");
   assert.ok(shop.includes('gear: "升级加数值；换配色请到「外观」页"'), "鱼具说明文案保留");
-  assert.ok(shop.includes('item: "买下即永久拥有，出海默认用最近买的；点「使用」切换"'), "鱼饵说明与买断制入口一致");
+  assert.ok(shop.includes('item: "钩饵永久拥有可切换；诱鱼剂按个买、局内撒"'), "鱼饵说明区分买断钩饵与消耗品诱鱼剂");
   assert.ok(!shop.includes("买好后从海面左侧鱼饵栏释放"), "不再指向已经删掉的五饵栏");
   assert.ok(shop.includes("this.shopOddsLogo(logoX, viewY, logoW, 24, this.shopOddsOpen)"),
     "概率 Logo 落在说明行最右侧");
@@ -888,34 +888,44 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
     assert.ok(src.includes(`  ${helper}`), `存在统一组件 ${helper}`);
   }
   const gear = src.slice(src.indexOf("  drawShopGear("), src.indexOf("  drawRodPreview("));
-  assert.ok(gear.includes("this.shopSurface(x, py, w, panelH)"), "鱼具页一块面板承载四项装备");
+  assert.ok(gear.includes("this.shopSurface(x, py, w, panelH)"), "鱼具页一块面板承载三项装备");
   assert.ok(!gear.includes("shopPanel(") && !gear.includes("shopButton("), "鱼具页不再堆叠白卡与橙按钮");
   assert.ok(!gear.includes("升级加数值"), "说明文字已从滚动内容移到固定信息行");
-  assert.ok(gear.includes("this.shopGearIcon(def.id, bx + 18, ry + 24, lv, max)"),
-    "鱼具左侧改为实物徽章，不再是纯文字圆章");
+  assert.ok(gear.includes("this.shopGearIcon(def.id, bx + 18, ry + 25, lv, max)"),
+    "鱼具左侧改为实物徽章，中心与文字块对齐");
   assert.ok(!gear.includes("ctx.arc(bx + 17"), "旧的圆形等级徽标已移除");
   const gearIcon = src.slice(src.indexOf("  shopGearIcon(id, cx, cy, lv, max) {"), src.indexOf("  drawShopGear("));
   assert.ok(gearIcon.includes("roundRect(ctx, x, y, s, s, 9)"), "徽章为圆角方卡");
   for (const id of ["rod", "hook", "line"]) {
     assert.ok(gearIcon.includes(`id === "${id}"`), `${id} 有专属图形`);
   }
-  assert.ok(gearIcon.includes("FishingGame.lureStyle(lv)"), "假饵徽章沿用等级饵型配色");
+  assert.ok(!gearIcon.includes("lureStyle"), "假饵徽章和等级饵型配色已一并移除");
+  assert.ok(!gear.includes("def.id === \"lure\""), "鱼具页不再出现假饵行");
   assert.ok(gear.includes("GEAR_MAX_LEVEL") && !gear.includes("GEAR_COST_COUNT"),
     "鱼具等级上限来自 progression，不再硬编码 5");
-  assert.ok(src.includes("Lv10 传说星饵"), "假饵 10 级有独立外观，不会卡在 5 级样式");
+  assert.ok(!src.includes("Lv10 传说星饵") && !src.includes("gear?.lure"),
+    "假饵外观和存档字段已彻底下架");
   assert.ok(src.includes("  shopEffectLines(") && gear.includes("this.shopEffectLines(def.effect(lv), textW, 10)"),
     "效果文案按右侧按钮前的可用宽度拆行，不再挤到按钮下");
   assert.ok(gear.includes("const rowH = 90;"), "行高加大以容纳双行效果文案");
-  assert.ok(gear.includes("const lines = this.shopEffectLines") && gear.includes("li * 12"),
+  assert.ok(gear.includes("const lines = this.shopEffectLines") && gear.includes("li * 11"),
     "每档效果独占一行位置，进度条不被文字覆盖");
+  assert.ok(gear.includes("ry + 53 + li * 11") && gear.includes("ry + 75"),
+    "绿字起点与进度条拉开间距，三张卡在同一水平线");
+  assert.ok(gear.includes("this.text(`Lv.${lv}/${GEAR_MAX_LEVEL}`") && gear.includes("ry + 18, 10.5"),
+    "等级小字与标题同一基线，不下坠");
+  // shopEffectLines 两段也拆成两行，保证鱼钩与鱼竿/鱼线绿字区等高。
+  const effectFn = src.slice(src.indexOf("  shopEffectLines("), src.indexOf("  drawShopGear("));
+  assert.ok(effectFn.includes("if (parts.length <= 2) return parts;"),
+    "两段效果各占一行，三张卡绿字区统一两行");
   assert.ok(gear.includes("`gear-${def.id}`"), "装备升级命中区保留");
 
   const items = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
   assert.ok(items.includes("this.shopSurface(") && items.includes("`item-${def.id}`"), "道具页统一布局且保留购买");
 
   const preview = src.slice(src.indexOf("  drawRodPreview("), src.indexOf("  drawShopSkins("));
-  assert.ok(preview.includes("lineSkin") && preview.includes("floatSkin") && preview.includes("baitSkin"),
-    "外观预览展示竿/线/漂/饵四项配色");
+  assert.ok(preview.includes("lineSkin") && preview.includes("floatSkin") && !preview.includes("baitSkin"),
+    "外观预览只展示竿/线/漂三项配色，饵外观已下架");
   assert.ok(!preview.includes("splashSkin"), "水花皮肤已下架，预览不再混进水花配色");
 
   const skins = src.slice(src.indexOf("  drawShopSkins("), src.indexOf("  drawShopTank("));
@@ -923,20 +933,20 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
     "外观改为整张商品卡可选，去掉每格一枚按钮");
   assert.ok(skins.includes('owned ? "已拥有"'), "已拥有的外观明确写「已拥有」，不再全是「换上」");
   assert.ok(!skins.includes('has ? "换上"'), "旧的「换上」文案已移除");
-  assert.ok(skins.includes('["rod", "line", "float", "bait"].map('), "外观页展示竿/线/漂/饵四组");
+  assert.ok(skins.includes('["rod", "line", "float"].map('), "外观页只展示竿/线/漂三组，饵外观已下架");
   assert.ok(!skins.includes('groups.push({ id: "frame"') && !skins.includes("frame-"),
     "图鉴边框不再出现在外观页");
   assert.ok(!skins.includes('id: "splash"') && !skins.includes("splash-"),
     "水花不再出现在外观页");
-  assert.ok(skins.includes("const groupH = 92;") && skins.includes("const cardH = 64;"),
-    "新增一组后压缩分组高度，列表仍不挤压");
+  assert.ok(skins.includes("const groupH = Math.max(96, Math.floor(") && skins.includes("const cardH = Math.round(groupH * 0.62)"),
+    "删掉饵外观后三组卡片按视口高度自适应铺满，不写死高度");
   const glyph = src.slice(src.indexOf("  shopSkinGlyph(kind, skin, x, y, w, h) {"), src.indexOf("  drawShopTank("));
-  for (const kind of ["rod", "line", "float", "bait"]) {
+  for (const kind of ["rod", "line", "float"]) {
     assert.ok(glyph.includes(`kind === "${kind}"`), `${kind} 有专属迷你实物图，不再只有色块`);
   }
+  assert.ok(!glyph.includes('kind === "bait"'), "饵外观已下架，不再有对应迷你图");
   assert.ok(glyph.includes("ctx.bezierCurveTo(cx + 5.2"), "浮漂改为流线型漂身，不再是单个椭圆");
   assert.ok(glyph.includes("导环"), "鱼竿有握把纹理与导环，不再是一根斜线");
-  assert.ok(glyph.includes("createRadialGradient(cx, by"), "鱼饵有发光珠体外观");
   assert.ok(!src.includes("shopColorChip("), "外观卡已去掉冗余的右上角色章，图标本身带款式颜色");
 
   // 冒泡卡保留全部真实概率读数与关闭命中区。
@@ -978,42 +988,60 @@ test("钓鱼界面只留诱鱼剂按钮：鱼饵买断与切换都在商店", ()
   assert.ok(!hud.includes("drawItemDock") && !hud.includes("drawItemStatus"),
     "五枚鱼饵栏和状态条不再占屏");
   const shop = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
-  assert.ok(shop.includes("bait-equip-") && shop.includes("使用中 · 出海默认"),
-    "商店保留买断状态与切换按钮");
+  assert.ok(shop.includes("bait-equip-") && shop.includes('this.text("使用中"'),
+    "商店保留「使用中」状态与切换按钮，不再写「出海默认」");
+  assert.ok(!shop.includes("出海默认"), "买断状态文案已删掉冗余的「出海默认」");
   assert.ok(shop.includes("永久拥有") && shop.includes("买下即永久拥有"),
     "商店明确说明买断语义");
 });
 
-test("装备的鱼饵在抛竿时自动挂上，一局只挂一次且不消耗", () => {
+test("商店钩饵图标复用钩上实物，五枚共用统一底衬不再单独画绿圈", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fn = src.slice(src.indexOf("  drawItemIcon(def, cx, cy, size, active = false) {"),
+    src.indexOf("  drawHookedBait(def, iconMode"));
+  assert.ok(fn.includes("this.drawHookedBait(def, true)"),
+    "五种钩饵商店图标统一复用钩上实物画法，并开启图标模式");
+  assert.ok(fn.includes('def.id === "attract"'), "诱鱼剂仍用瓶身图标，不画到钩上");
+  assert.ok(!fn.includes("J 形钩") && !fn.includes("顶部锁扣"), "钩饵不在图标里另画第二套造型");
+  assert.ok(!fn.includes("active && !def.consumable") && !fn.includes("rgba(47,154,106,0.10)"),
+    "图标本体不再单独画薄荷圆底，避免只有一枚图标突兀");
+
+  const pad = src.slice(src.indexOf("  shopItemPad(cx, cy"), src.indexOf("  /** 鱼饵图标底衬"));
+  assert.ok(pad.includes("createLinearGradient") && pad.includes("roundRect"),
+    "五枚图标共用一张圆角渐变底衬，和鱼具页徽章同一套语言");
+  assert.ok(pad.includes("active ?") && pad.includes("rgba(47,154,106,0.45)"),
+    "使用中仅用极淡薄荷底+描边做轻量反馈，主状态交给右侧文字");
+
+  const shop = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
+  assert.ok(shop.includes("this.shopItemPad(x + 42, ry + 38, equipped)")
+    && shop.indexOf("this.shopItemPad") < shop.indexOf("this.drawItemIcon"),
+    "每枚图标先画统一底衬再画图标，覆盖全部商品而非只有使用中");
+  assert.ok(shop.includes("this.drawItemIcon(def, x + 42, ry + 38, 34, equipped)"),
+    "商店把使用中状态传给图标");
+});
+
+test("装备的买断钩饵永久生效：抛竿不弹提示、不扣库存、不设倒计时", () => {
   const g = Object.create(FishingGame.prototype);
   g.save = { ...emptyProgress(), items: { redworm: 1 }, equippedBait: "redworm" };
   g.itemT = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, 0]));
-  g.baitUsedThisRun = false;
   g.phase = "casting";
   g.popup = null;
   g.addSchool = noop;
   g.persist = noop;
   const toasts = [];
   g.showToast = (msg, kind) => toasts.push({ msg, kind });
-  g.autoUseBait();
   assert.equal(g.save.items.redworm, 1, "买断制不扣库存");
-  assert.ok(toasts.some((t) => t.msg.includes("红虫活饵已挂上")), "自动挂饵给一句短提示");
   assert.equal(g.save.equippedBait, "redworm", "装备不会被清空");
-  assert.equal(g.itemT.redworm, ITEM_ODDS.redworm.duration, "效果沿用配置时长");
-  assert.equal(g.baitUsedThisRun, true, "同一局不会重复挂");
-
-  g.itemT.redworm = 0;
-  g.save.items.redworm = 1;
-  g.save.equippedBait = "redworm";
-  g.autoUseBait();
-  assert.equal(g.baitUsedThisRun, true, "一局内仍只挂一次");
+  assert.equal(g.itemT.redworm, 0, "买断钩饵不设局内倒计时，永久生效");
+  assert.equal(toasts.length, 0, "抛竿不再弹「已挂上/生效中」的冗余提示");
+  // 数值侧 activeItems 只认 equippedBait，倒计时归零也不影响生效。
+  assert.deepEqual(activeItems(g), { redworm: true }, "钩饵按装备判定，倒计时归零仍生效");
 });
 
-test("诱鱼剂买断后跟随抛竿自动生效，局内按钮可随时重撒且不消耗", () => {
+test("诱鱼剂是消耗品：抛竿不自动消耗，局内手动撒一次扣一个", () => {
   const g = Object.create(FishingGame.prototype);
-  g.save = { ...emptyProgress(), items: { attract: 1 }, equippedBait: "attract" };
+  g.save = { ...emptyProgress(), items: { attract: 2 }, equippedBait: "redworm" };
   g.itemT = Object.fromEntries(ITEM_DEFS.map((def) => [def.id, 0]));
-  g.baitUsedThisRun = false;
   g.phase = "waiting";
   g.popup = null;
   g.addSchool = noop;
@@ -1021,15 +1049,20 @@ test("诱鱼剂买断后跟随抛竿自动生效，局内按钮可随时重撒�
   g.showToast = noop;
   g.setReaction = noop;
 
-  g.autoUseBait();
-  assert.equal(g.save.items.attract, 1, "买断制不消耗");
-  assert.equal(g.baitUsedThisRun, true, "和别的饵一样抛竿自动挂上");
-  assert.equal(g.itemT.attract, ITEM_ODDS.attract.duration, "按配置时长生效");
+  // 抛竿不再有"自动挂饵"动作，诱鱼剂只能局内手动撒。
+  assert.equal(g.save.items.attract, 2, "抛竿不消耗诱鱼剂");
+  assert.equal(g.itemT.attract, 0, "抛竿不会自动触发诱鱼剂效果");
 
+  g.useAttract();
+  assert.equal(g.save.items.attract, 1, "局内手动撒一次扣一个");
+  assert.equal(g.itemT.attract, ITEM_ODDS.attract.duration, "按配置时长生效");
   g.itemT.attract = 0;
   g.useAttract();
-  assert.equal(g.save.items.attract, 1, "局内重撒也不扣库存");
-  assert.equal(g.itemT.attract, ITEM_ODDS.attract.duration, "重撒按原时长生效");
+  assert.equal(g.save.items.attract, 0, "再撒一次又扣一个");
+  g.itemT.attract = 0;
+  g.useAttract();
+  assert.equal(g.save.items.attract, 0, "用完后库存不变负");
+  assert.equal(g.itemT.attract, 0, "用完后无法再撒");
 });
 
 test("抽鱼运行时与概率页共用同一套分档稀有加成", () => {
@@ -1065,7 +1098,7 @@ test("商店兑换先二次确认：确认前不扣款，取消与已拥有切�
 
   const g = Object.create(FishingGame.prototype);
   const save = {
-    coins: 1000,
+    coins: 2000,
     gear: { rod: 0 },
     items: {},
     skins: { owned: { rod: ["classic", "bamboo"] }, equipped: { rod: "classic" } },
@@ -1083,19 +1116,19 @@ test("商店兑换先二次确认：确认前不扣款，取消与已拥有切�
 
   g.onShopAction("gear-rod");
   assert.equal(g.popup?.type, "shop-buy", "点击升级先弹二次确认");
-  assert.equal(save.coins, 1000, "确认前不扣金币");
+  assert.equal(save.coins, 2000, "确认前不扣金币");
   assert.equal(save.gear.rod, 0, "确认前不升级");
   g.onPopup("shop-buy-yes");
   assert.equal(g.popup, null, "确认后关闭弹窗");
-  assert.equal(save.coins, 960, "确认后才扣款");
+  assert.equal(save.coins, 1960, "确认后才扣款");
   assert.equal(save.gear.rod, 1, "确认后才升级");
 
   g.onShopAction("item-attract");
   assert.equal(g.popup?.type, "shop-buy", "道具购买也要确认");
-  assert.equal(save.coins, 960);
+  assert.equal(save.coins, 1960);
   g.onPopup("shop-buy-no");
   assert.equal(g.popup, null, "取消后关闭弹窗");
-  assert.equal(save.coins, 960, "取消不扣款");
+  assert.equal(save.coins, 1960, "取消不扣款");
   assert.equal(save.items.attract, undefined, "取消不发货");
 
   g.onShopAction("skin-rod:bamboo");
@@ -1268,6 +1301,35 @@ test("每个传说/神话生物都有专属特效，不再叠加通用光圈/暗
     && twBody.includes("fade"), "海流用逐段渐隐、线宽收窄的水流线，而非填充色带");
   assert.ok(twBody.includes("glowOrb") && twBody.includes("star("),
     "戟纹辉光+额冠星芒保留");
+});
+
+test("断竿震动不施加到整个水下场景，背景生物不跟着一起抖", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const seaRaw = src.slice(src.indexOf("drawSea() {"), src.indexOf("drawUnderwaterPanorama()"));
+  // 剥离注释行再断言：说明性注释里会提到旧写法 translate(kick)，不能算成真实调用。
+  const sea = seaRaw.split("\n").filter((line) => !line.trimStart().startsWith("//")).join("\n");
+  // 全屏震动带（translate(kick,0) 包住 drawSea 全部绘制）会让背景全景、气泡、
+  // 所有背景鱼和咬钩鱼一起水平晃 ±7px——用户看到的就是"鱼挣扎时背景跟着抖"。
+  assert.ok(!sea.includes("translate(kick"),
+    "drawSea 不得用 translate(kick,...) 把整个水下世界一起震动");
+  assert.ok(!/const\s+kick\s*=/.test(sea),
+    "drawSea 不再计算全屏震动 kick；断竿反馈交给 flash/snapFx/vibrate/轨道抖动");
+  // 断竿震动的唯一来源 beginSnap 里仍保留 shake 反馈（白闪 + 断口特效）。
+  assert.ok(src.includes("this.shake = Math.max(this.shake, 0.32)"),
+    "断竿反馈本身保留，只是不再作用于背景");
+});
+
+test("皇带鱼身侧水纹不用填充绸带，避免手机尺寸下折成硬边假飘带", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const fx = src.slice(src.indexOf("drawSignatureFx(def, x, y, width, opts"));
+  const body = fx.slice(fx.indexOf('case "oarfish":'));
+  const end = body.indexOf("\n      case \"", 8);
+  const fish = body.slice(0, end < 0 ? body.length : end);
+  assert.ok(!fish.includes("ribbon("),
+    "皇带鱼不该再用 ribbon 画实心绸带：硬边色带在手机尺寸下就是假飘带");
+  assert.ok(fish.includes("stroke(") && fish.includes("lineWidth") && fish.includes("fade"),
+    "身侧水纹改用逐段渐隐、线宽沿流向收窄的细水流线");
+  assert.ok(fish.includes("glowOrb"), "冷白粼光保留，贴着水纹掠过");
 });
 
 test("青龙御风特效不用填充绸带，避免手机尺寸下折成生硬色块", () => {

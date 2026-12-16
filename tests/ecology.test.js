@@ -320,18 +320,18 @@ test("同物种限额：蓝海常驻鱼不会刷成满屏水母", () => {
     count[def.id] = (count[def.id] || 0) + 1;
     used.set(def.id, (used.get(def.id) || 0) + 1);
   }
-  assert.ok((count.jellyfish || 0) <= 2, `水母最多 2 条，实际 ${JSON.stringify(count)}`);
+  assert.ok((count.jellyfish || 0) <= 1, `水母最多 1 条，实际 ${JSON.stringify(count)}`);
   assert.ok(Object.keys(count).length >= 3, `常驻鱼应覆盖至少 3 个物种，实际 ${JSON.stringify(count)}`);
   assert.ok(gameSrc.includes("this.communityUsed(list)"), "开局撒鱼要带同物种计数");
 });
 
-test("物种限额：独居头足类和中大型一次只出一条，小体型最多两条", () => {
+test("物种限额：每种图鉴生物同屏最多一条，不再成对重复", () => {
   assert.equal(speciesLimit({ id: "octopus", bodySize: "medium" }), 1, "章鱼独居，最多一条");
   assert.equal(speciesLimit({ id: "squid", bodySize: "medium" }), 1, "乌贼独居，最多一条");
   assert.equal(speciesLimit({ id: "dumbo", bodySize: "small" }), 1, "小飞象章鱼也是独居");
   assert.equal(speciesLimit({ id: "grouper", bodySize: "medium" }), 1, "中大型一次一条");
-  assert.equal(speciesLimit({ id: "jellyfish", bodySize: "small" }), 2, "小体型水母最多两条，避免同屏三条一模一样");
-  assert.equal(speciesLimit({ id: "lanternfish", bodySize: "mini" }), 2, "迷你鱼两条封顶，成群交给饵鱼");
+  assert.equal(speciesLimit({ id: "jellyfish", bodySize: "small" }), 1, "水母也只出一条，不再同屏成对");
+  assert.equal(speciesLimit({ id: "lanternfish", bodySize: "mini" }), 1, "迷你鱼单条，成群交给饵鱼");
 
   // 独居物种即便权重再高、循环很多次，也不会超过一条。
   const deep = fishForSea("deep").filter(isCommunityFish);

@@ -79,48 +79,95 @@ test("只有诱鱼剂撒粉，其余鱼饵改成钩尖上的实物，不再冒�
   assert.ok(!fx.includes("ITEM_DEFS") && !fx.includes("ctx.fillStyle = def.color"),
     "其它鱼饵不再画绕钩粒子，避免看起来跟诱鱼剂一样");
 
-  const hook = src.slice(src.indexOf("  drawHookBait(bx, by) {"), src.indexOf("  /** 商店假饵卡"));
-  assert.ok(hook.includes("ITEM_DEFS.find") && hook.includes("this.itemT"),
-    "钩尖饵料读取当前生效的消耗鱼饵");
-  assert.ok(hook.includes("this.drawHookedBait(activeDef)"), "生效饵改由专门的钩上实物画法绘制");
+  const hook = src.slice(src.indexOf("  drawHookBait(bx, by) {"), src.indexOf("  /** 诱鱼剂特效"));
+  assert.ok(hook.includes("ITEM_DEFS.find") && hook.includes("this.save?.equippedBait"),
+    "钩尖饵料读取当前装备的买断钩饵");
+  assert.ok(hook.includes("this.drawHookedBait(activeDef)"),
+    "水下钩尖走轻量版实物画法（不传 iconMode），与商店同源但更省细节");
   assert.ok(!hook.includes("drawItemIcon"), "不再把商店圆形图标贴到钩尖");
   assert.ok(!hook.includes("ctx.arc(0, 1, 13") && !hook.includes("ctx.arc(0, 0, 12"),
     "钩尖不再套深色圆盘与同色圆环");
-  assert.ok(hook.includes('def.id !== "attract"'), "诱鱼剂是撒粉，不画成钩上挂件");
+  assert.ok(hook.includes('id !== "attract"'), "诱鱼剂是撒粉，不画成钩上挂件");
 });
 
-test("四种钩上饵各有实物轮廓：红虫缠绕、磷虾分节、肝块高光、锁钩亮片", () => {
+test("五种钩上饵共用精致语言：渐变塑体积、统一描边、点睛高光，轮廓仍各不相同", () => {
   const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
-  const fn = src.slice(src.indexOf("  drawHookedBait(def) {"), src.indexOf("  /** 商店假饵卡"));
-  for (const id of ["redworm", "shrimp", "liver"]) {
+  const fn = src.slice(src.indexOf("  drawHookedBait(def, iconMode"), src.indexOf("  /** 诱鱼剂特效"));
+  for (const id of ["redworm", "shrimp", "liver", "minnow"]) {
     assert.ok(fn.includes(`def.id === "${id}"`), `${id} 有独立的钩上画法`);
   }
-  assert.ok(fn.includes("bezierCurveTo") && fn.includes("ellipse") && fn.includes("createLinearGradient"),
-    "虫身弯曲、虾节与肝块高光都用真实形状，而不是同一个圆");
-  assert.ok(fn.includes('ctx.moveTo(1.5, 3)') && fn.includes('ctx.lineTo(3.5, 10)'),
-    "饵体下方有钩尖穿入的短线，读作挂在钩上");
+  assert.ok(fn.includes("quadraticCurveTo") && fn.includes("ellipse") && fn.includes("createLinearGradient"),
+    "虫节、虾身与肝叶都用真实曲线/椭圆塑形，而不是同一个圆");
+  assert.ok(!fn.includes('ctx.moveTo(1.5, 3)') && !fn.includes('ctx.lineTo(3.5, 10)'),
+    "不画钩尖穿入的暗线：鱼钩本体已表达挂住，商店与水下都不留线头");
+  // 统一精致语言：五枚都用渐变塑体积，共用 shine 点睛与 iconMode 图标模式。
+  assert.ok((fn.match(/createLinearGradient|createRadialGradient/g) || []).length >= 5,
+    "红虫/磷虾/肝饵/小鱼/玉米五类都用渐变塑体积，不再纯色平涂");
+  assert.ok(fn.includes("const shine =") && (fn.match(/shine\(/g) || []).length >= 5,
+    "五处统一点睛高光，34px 图标下也有质感");
+  assert.ok(fn.includes("iconMode") && fn.includes("ctx.scale(1.06, 1.06)"),
+    "商店图标模式做放大与点睛，水下钩尖走同源轻量版");
 });
 
-test("钩尖实物饵跟着当前生效鱼饵切换，没饵时回退假饵外观", () => {
+test("六种鱼饵一眼可辨：虫分节、虾有额剑尾扇、肝分叶、小鱼有鳍眼、玉米是三粒串、剂是喷雾瓶", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const hookFn = src.slice(src.indexOf("  drawHookedBait(def, iconMode"), src.indexOf("  /** 诱鱼剂特效"));
+  const iconFn = src.slice(src.indexOf("  drawItemIcon(def, cx"), src.indexOf("  drawHookBait(bx, by)"));
+
+  // 红虫：分节虫串 + 头部触须，不再是和虾撞脸的弯曲条。
+  assert.ok(hookFn.includes("分节虫串") && hookFn.includes("const segs"),
+    "红虫画成一节节虫体串");
+  assert.ok(hookFn.includes("触须") && hookFn.includes("小眼"),
+    "红虫有头部触须和小眼，语义是虫不是虾");
+  // 磷虾：完整明虾——额剑、尾扇、弓形分节身、长须。
+  assert.ok(hookFn.includes("额剑") && hookFn.includes("尾扇") && hookFn.includes("长须"),
+    "磷虾是带额剑/尾扇/长须的完整明虾");
+  assert.ok(hookFn.includes("尾柄") && hookFn.includes("接住尾扇"),
+    "尾扇与虾身之间有尾柄搭接，不再断成两截");
+  const shrimpTail = hookFn.slice(hookFn.indexOf("完整明虾"), hookFn.indexOf("弓形虾身四节"));
+  assert.ok(shrimpTail.includes("同一个根部") && shrimpTail.includes("tailAxis"),
+    "三片尾叶同根、沿虾身主轴呈扇形张开，不朝反方向、不像拼接");
+  // 肝饵：分叶肝块，不再是气球圆块。
+  assert.ok(hookFn.includes("const lobes") && hookFn.includes("沟壑") && hookFn.includes("分叶肝"),
+    "肝饵画成分叶肉块，叶间有沟壑");
+  assert.ok(!hookFn.includes("圆气球"), "肝饵不再读作圆气球");
+  // 小鱼：完整小鱼——纺锤身、分叉尾鳍、背腹鳍、黑眼，与肝饵的紫叶块明显分家。
+  assert.ok(hookFn.includes("纺锤身体") && hookFn.includes("分叉尾鳍") && hookFn.includes("黑眼"),
+    "小鱼是带尾鳍/背鳍/黑眼的完整小鱼，一眼可辨不是肝块或叶片");
+  // 玉米：三粒串起的甜玉米粒——真实素饵，剥好的玉米粒不画须（须会读成虫子触角）。
+  const cornStart = hookFn.indexOf('def.id === "corn"');
+  const cornFn = hookFn.slice(cornStart, hookFn.indexOf("} else {", cornStart));
+  assert.ok(cornFn.includes("const kernels") && cornFn.includes("纵沟"),
+    "玉米饵是三粒带纵沟的玉米粒，一眼可辨不是虫虾肝小鱼");
+  assert.ok(!cornFn.includes("quadraticCurveTo(-3, -13") && !cornFn.includes("细金丝"),
+    "玉米粒不画翘出的须，避免看起来像虫子触角");
+
+  // 诱鱼剂：喷雾瓶——按压喷头 + 液面，和钩上挂件语义分离。
+  assert.ok(iconFn.includes("按压喷头") && iconFn.includes("液面") && iconFn.includes("长须") === false,
+    "诱鱼剂是带喷头和液面的喷雾瓶，不画成钩上生物");
+});
+
+test("钩尖实物饵跟着当前装备的买断钩饵切换，过了倒计时也一直在", () => {
   const g = Object.create(FishingGame.prototype);
   const { ctx } = recordingCtx();
   g.ctx = ctx;
   g.time = 0;
-  g.save = {};
   const drawn = [];
   g.drawHookedBait = (def) => drawn.push(def.id);
 
-  g.itemT = { liver: 8 };
+  // 买断钩饵永久挂在钩上，itemT 归零也不回退成红饵。
+  g.save = { equippedBait: "liver", items: { liver: 1 } };
+  g.itemT = { liver: 0 };
   g.drawHookBait(0, 0);
-  assert.deepEqual(drawn, ["liver"], "肝饵生效时钩上画肝饵实物");
+  assert.deepEqual(drawn, ["liver"], "肝饵已装备时钩上画肝饵实物，倒计时归零也不变");
 
   drawn.length = 0;
-  g.itemT = { attract: 9 };
+  g.save = { equippedBait: "attract", items: { attract: 2 } };
   g.drawHookBait(0, 0);
   assert.deepEqual(drawn, [], "诱鱼剂是撒出去的粉，不画成钩上挂件");
 
   drawn.length = 0;
-  g.itemT = {};
+  g.save = { equippedBait: null, items: {} };
   g.drawHookBait(0, 0);
-  assert.deepEqual(drawn, [], "没有生效鱼饵时回到假饵外观，不画道具图标");
+  assert.deepEqual(drawn, [], "没设默认钩饵时画朴素空饵，不读假饵装备也不画道具图标");
 });

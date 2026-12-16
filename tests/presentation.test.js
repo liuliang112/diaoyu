@@ -556,6 +556,15 @@ test("传说/神话嘴锚点按贴图实测，人鱼不会和钩尖离得很远"
   assert.deepEqual(mouthAnchor("cre_coralkirin"), { x: 0.92, y: 0.58 });
   assert.deepEqual(mouthAnchor("cre_duskserpent"), { x: 0.90, y: 0.55 });
   assert.deepEqual(mouthAnchor("cre_starchart"), { x: 0.91, y: 0.57 });
+  // 金帆鱼长吻尖在贴图 (0.957,0.474)，通用 0.42 会让线终点停在吻部上方、和嘴之间留空白。
+  assert.deepEqual(mouthAnchor("cre_sunfins"), { x: 0.957, y: 0.474 });
+  // 银针鱼细长鱼体在中线附近，通用 0.42 会抬到鱼体上方、线和嘴之间留白。
+  assert.deepEqual(mouthAnchor("cre_sandlance"), { x: 0.963, y: 0.50 });
+  // 绿龙嘴角实测在贴图 (0.93,0.458)，旧值 y=0.38 落在鼻梁上、线和嘴之间留缝隙。
+  assert.deepEqual(mouthAnchor("cre_dragongreen"), { x: 0.93, y: 0.458 });
+  assert.ok(mouthAnchor("cre_dragongreen").y > 0.44, "绿龙嘴锚点落在嘴角而非鼻梁");
+  // 烛龙张嘴咬合点在上下颚牙龈之间 y≈0.44，旧值 y=0.32 偏高到鼻梁。
+  assert.deepEqual(mouthAnchor("cre_dragoncandle"), { x: 0.95, y: 0.44 });
   for (const key of ["cre_coralkirin", "cre_duskserpent", "cre_starchart"]) {
     assert.ok(mouthAnchor(key).y > 0.5, `${key} 嘴锚点落在下半张脸，不再穿头`);
   }
