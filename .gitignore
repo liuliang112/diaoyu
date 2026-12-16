@@ -8,3 +8,8 @@ native/
 node_modules/
 dist/
 dist-wechat/
+output/
+generated-images/
+.workbuddy/
+.idea/
+processed_image_*.png
