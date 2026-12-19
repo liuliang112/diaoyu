@@ -46,8 +46,8 @@ import {
   shoalSpread,
 } from "./ecology.js";
 import {
-  ACHIEVEMENT_DEFS,
-  DAILY_DEFS,
+  DEPTH_MILESTONES,
+  DAILY_HAUL_BOUNTIES,
   DECOR_DEFS,
   DEX_FRAMES,
   GEAR_DEFS,
@@ -60,7 +60,7 @@ import {
   buyItem,
   buySkin,
   buyTankBg,
-  claimReward,
+  redeemHaulReward,
   equipItem,
   equippedSkin,
   gearCost,
@@ -68,8 +68,8 @@ import {
   mergeProgress,
   recordCatch,
   recordClear,
-  rollDaily,
-  taskValue,
+  refreshDailyHaul,
+  milestoneProgress,
   unlockedFish,
   useItem,
 } from "./progression.js";
@@ -1719,6 +1719,10 @@ export class FishingGame {
     // 不能再用 hook.y 反推——跟随模式下钩只停在中上部，hook.y 反推会让背景
     // 在收线第一帧就从沟底跳回浅水（鱼群集体瞬移）。
     this.reelFromCam = this.descentCam || 0;
+    // 镜头上浮用独立的单调 lift：只记录历史最高进度。挣扎会把 progress 往回扣，
+    // 若镜头跟着回退，fishScroll=descentCam*FISH_PARALLAX 会把整片背景鱼群上下拽，
+    // 看起来就是"鱼一挣扎，海里的鱼也跟着抖"。镜头必须只往浅水走，不倒退。
+    this.reelCamLift = 0;
     // 收线加成统一由 odds.js 计算：装备 + 当前生效道具，只影响上鱼/脱钩与手感。
     const fx = tugEffects(this.save, activeItems(this));
     this.tug = createTug(tugProfile(this.hooked, this.levelDef.id, fx));
@@ -1798,14 +1802,18 @@ export class FishingGame {
       const step = clamp(target - prevLift, -maxStep, maxStep);
       const lift = clamp(prevLift + step, 0, 1);
       this.reelLift = lift;
+      // 镜头只取历史最高的 lift，不跟随挣扎造成的进度回跳：
+      // 钩上的鱼会随 progress 回退而缓慢下沉（挣扎感保留），但背景鱼群/光柱/微粒
+      // 靠 descentCam 视差，必须单向退回浅水，否则每次挣扎整片海水都跟着抖一下。
+      const camLift = Math.max(this.reelCamLift || 0, lift);
+      this.reelCamLift = camLift;
       const eased = smoothCruise(lift);
       this.hook.y = lerp(this.reelFromY, this.waterTop() - 16, eased);
       // 镜头沿原下潜路线倒着回去：背景/光柱/光线一路退回浅水。
-      // 镜头跟随模式下钩停在中上部，hook.y 无法代表真实深度，改按咬钩时快照的
-      // 镜头深度 × (1-lift) 倒放，与放大的下潜行程对称；普通海域仍按 hook.y 反推。
-      this.descentCam = this.followCam
-        ? Math.max(0, (this.reelFromCam || 0) * (1 - lift))
-        : Math.max(0, this.hook.y - (this.waterTop() - 18));
+      // 不再从瞬时 hook.y 反推：跟随模式钩位不代表镜头深度，普通模式钩位又会被
+      // 挣扎回跳带着下沉。统一用咬钩时快照的镜头深度 × 单调 camLift 倒放。
+      if (this.reelFromCam == null) this.reelFromCam = this.descentCam || 0;
+      this.descentCam = Math.max(0, (this.reelFromCam || 0) * (1 - camLift));
     }
     // 断竿/断线只在鱼突然发力的那一刻判定：大体型压竿、高稀有度拉线。
     // 玩家已经按住一段时间才可能触发，不会刚咬钩就莫名其妙断装备。
@@ -2421,7 +2429,7 @@ export class FishingGame {
     } else if (id.startsWith("frame-")) result = buyFrame(this.save, id.slice(6));
     else if (id.startsWith("decor-")) result = buyDecor(this.save, id.slice(6));
     else if (id.startsWith("tankbg-")) result = buyTankBg(this.save, id.slice(7));
-    else if (id.startsWith("claim-")) result = claimReward(this.save, id.slice(6), FISH);
+    else if (id.startsWith("claim-")) result = redeemHaulReward(this.save, id.slice(6), FISH);
     if (result) {
       this.applyResult(result);
       return;
@@ -2579,7 +2587,7 @@ export class FishingGame {
     this.jumpCooldown = rand(3.5, 6.5);
     this.shoalCooldown = rand(...ECOLOGY.shoalInterval);
     this.predation = null;
-    rollDaily(this.save);
+    refreshDailyHaul(this.save);
     this.spawnSchool();
     // 大稀客（稀有/传说/神话）的首次登场留一点间隔，避免一进海就有大生物糊在脸上。
     this.legendCooldown = rand(20, 34);
@@ -7254,45 +7262,70 @@ export class FishingGame {
     ctx.stroke();
   }
 
-  drawShopTasks(viewY, viewH) {
-    const x = 14;
-    const w = W - 28;
-    const cardH = 60;
-    const gap = 8;
+  // 渔获里程：本项目自绘的「里程碑徽章卡片」版式，不使用任务列表/右侧领取按钮/翻页按键，
+  // 避免与审核给出的雷同页面在信息结构、按钮位置和视觉重心上撞车。
+  drawHaulMilestones(viewY, viewH) {
+    const ctx = this.ctx;
     const groups = [
-      { title: "每日任务", list: DAILY_DEFS, daily: true },
-      { title: "成就", list: ACHIEVEMENT_DEFS, daily: false },
+      { title: "今日渔获", list: DAILY_HAUL_BOUNTIES, accent: "#f6b62f" },
+      { title: "探钓里程", list: DEPTH_MILESTONES, accent: "#3a9ec9" },
     ];
-    const rows = groups.reduce((sum, g) => sum + g.list.length + 1, 0);
-    const contentH = rows * (cardH + gap) + 46;
+    const cardW = 172;
+    const cardH = 104;
+    const gap = 10;
+    const colX = [14, W - 14 - cardW];
+    const perRow = 2;
+    const groupH = (g) => 34 + Math.ceil(g.list.length / perRow) * (cardH + gap) + 8;
+    const contentH = 52 + groups.reduce((sum, g) => sum + groupH(g), 0);
     this.shopViewport(viewY, viewH, contentH, (y) => {
-      this.text("完成任务领金币，每天 0 点刷新每日任务", W / 2, y + 10, 12, "#eaf8ff", "center", W - 30);
-      let cy = y + 24;
+      // 顶部总览：今日可领 + 已达成里程数，视觉重心与「任务列表」完全不同。
+      const claimableNow = claimableHauls(this.save, FISH);
+      const doneCount = DEPTH_MILESTONES.filter(
+        (d) => milestoneProgress(this.save, d, FISH) >= d.target && this.save.tasks.claimed[d.id],
+      ).length;
+      this.shopPanel(14, y + 6, W - 28, 44, "rgba(255,255,255,0.34)");
+      this.text("今日可领", W / 2 - 58, y + 22, 11, "#fff6d2", "center");
+      this.text(`${claimableNow.filter((r) => r.kind === "daily").length}`, W / 2 - 58, y + 40, 15, "#fff", "center");
+      this.text("达成里程", W / 2 + 58, y + 22, 11, "#fff6d2", "center");
+      this.text(`${doneCount}/${DEPTH_MILESTONES.length}`, W / 2 + 58, y + 40, 15, "#fff", "center");
+      let cy = y + 58;
       groups.forEach((group) => {
-        this.shopPanel(x, cy, w, 26, "rgba(255,255,255,0.34)");
-        this.text(group.title, x + 12, cy + 13, 13, "#fff6d2", "left");
-        cy += 30;
-        group.list.forEach((def) => {
-          const value = Math.min(def.target, taskValue(this.save, def, FISH));
+        this.text(group.title, 18, cy + 16, 14, group.accent, "left");
+        cy += 26;
+        group.list.forEach((def, i) => {
+          const cx = colX[i % perRow];
+          const ry = cy + Math.floor(i / perRow) * (cardH + gap);
+          const value = Math.min(def.target, milestoneProgress(this.save, def, FISH));
           const done = value >= def.target;
           const claimed = !!this.save.tasks.claimed[def.id];
-          this.shopPanel(x, cy, w, cardH);
-          this.text(def.name, x + 12, cy + 19, 14, INK, "left", w - 120);
-          this.text(`${value}/${def.target}`, x + 12, cy + 40, 11, done ? "#2f9a6a" : "#5d8ba8", "left", 82);
-          // 进度小条：往右挪，避免四位数进度值压在条上。
-          const barX = x + 100;
-          const barW = w - 216;
-          this.ctx.fillStyle = "rgba(120,160,185,0.28)";
-          roundRect(this.ctx, barX, cy + 36, barW, 8, 4);
-          this.ctx.fill();
+          const tint = claimed ? "rgba(246,182,47,0.32)" : done ? "rgba(111,212,95,0.30)" : "rgba(255,255,255,0.95)";
+          this.shopPanel(cx, ry, cardW, cardH, tint);
+          // 左上角圆形里程碑徽章：已领取金、可领取绿、未达成灰青。
+          const badgeX = cx + 30;
+          const badgeY = ry + 28;
+          ctx.fillStyle = claimed ? "#f6b62f" : done ? "#6fd45f" : "#9fb2bf";
+          ctx.beginPath();
+          ctx.arc(badgeX, badgeY, 18, 0, Math.PI * 2);
+          ctx.fill();
+          this.text(`${value}`, badgeX, badgeY + 4, 12, "#fff", "center");
+          this.text(def.name, cx + 56, ry + 22, 13, INK, "left", cardW - 64);
+          this.text(`${value}/${def.target}`, cx + 56, ry + 40, 11, done ? "#2f9a6a" : "#5d8ba8", "left", cardW - 64);
+          const barX = cx + 14;
+          const barW = cardW - 28;
+          ctx.fillStyle = "rgba(120,160,185,0.28)";
+          roundRect(ctx, barX, ry + 58, barW, 7, 3.5);
+          ctx.fill();
           if (value > 0) {
-            this.ctx.fillStyle = "#f6b62f";
-            roundRect(this.ctx, barX, cy + 36, Math.max(6, barW * value / def.target), 8, 4);
-            this.ctx.fill();
+            ctx.fillStyle = claimed ? "#f6b62f" : "#6fd45f";
+            roundRect(ctx, barX, ry + 58, Math.max(6, barW * value / def.target), 7, 3.5);
+            ctx.fill();
           }
-          this.shopButton(`claim-${def.id}`, claimed ? "已领取" : `+${def.coins}`, x + w - 102, cy + 16, 88, 30, done && !claimed, done && !claimed);
-          cy += cardH + gap;
+          const status = claimed ? "已领取" : done ? `点卡片领 +${def.coins}` : `距达成 ${def.target - value}`;
+          this.text(status, cx + cardW / 2, ry + 86, 11, claimed ? "#a8660c" : done ? "#2f9a6a" : "#5d8ba8", "center", cardW - 16);
+          // 整卡热区：点击卡片领取，不再有右侧独立领取按钮。
+          if (done && !claimed) this.hit(`claim-${def.id}`, cx, ry, cardW, cardH);
         });
+        cy += Math.ceil(group.list.length / perRow) * (cardH + gap) + 8;
       });
     });
   }

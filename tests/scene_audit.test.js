@@ -1317,6 +1317,16 @@ test("断竿震动不施加到整个水下场景，背景生物不跟着一起�
   // 断竿震动的唯一来源 beginSnap 里仍保留 shake 反馈（白闪 + 断口特效）。
   assert.ok(src.includes("this.shake = Math.max(this.shake, 0.32)"),
     "断竿反馈本身保留，只是不再作用于背景");
+
+  // 收线挣扎的第二条耦合链：progress 被扣 → reelLift 回退 → descentCam 回涨
+  // → fishScroll=descentCam*2 把整片背景鱼群上下拽。镜头必须用单调 lift。
+  const tug = src.slice(src.indexOf("  updateTug(dt) {"), src.indexOf("  beginSnap("));
+  assert.ok(tug.includes("Math.max(this.reelCamLift || 0, lift)"),
+    "镜头上浮比例必须取历史最高进度，不跟随挣扎扣血回跳");
+  assert.ok(tug.includes("(this.reelFromCam || 0) * (1 - camLift)"),
+    "descentCam 由咬钩快照和单调 camLift 倒放，不再从瞬时 hook.y 反推");
+  assert.ok(!/descentCam\s*=\s*Math\.max\(0,\s*this\.hook\.y/.test(tug),
+    "普通海域也不得用瞬时 hook.y 反推镜头，否则挣扎仍会带抖背景");
 });
 
 test("皇带鱼身侧水纹不用填充绸带，避免手机尺寸下折成硬边假飘带", () => {

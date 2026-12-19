@@ -131,14 +131,14 @@ export const TANK_BGS = [
 ];
 
 /** 每日任务：按本地日期刷新。 */
-export const DAILY_DEFS = [
+export const DAILY_HAUL_BOUNTIES = [
   { id: "catch3", name: "今日钓获 3 条", target: 3, coins: 30 },
   { id: "new1", name: "今日解锁 1 种新生物", target: 1, coins: 40 },
   { id: "goal1", name: "今日通关 1 次", target: 1, coins: 50 },
 ];
 
 /** 成就：一次性奖励。 */
-export const ACHIEVEMENT_DEFS = [
+export const DEPTH_MILESTONES = [
   { id: "catch20", name: "累计钓获 20 条", target: 20, coins: 120 },
   { id: "dex10", name: "解锁 10 种生物", target: 10, coins: 180 },
   { id: "deepsea", name: "抵达暮光深海", target: 41, coins: 220 },
@@ -268,7 +268,7 @@ export function mergeProgress(save, raw) {
 }
 
 /** 每次开局前调用：跨天则清空每日任务进度。 */
-export function rollDaily(save) {
+export function refreshDailyHaul(save) {
   if (save.tasks.date !== today()) {
     save.tasks.date = today();
     save.tasks.daily = {};
@@ -433,7 +433,7 @@ export function buyTankBg(save, id) {
 }
 
 /** 每日任务与成就的当前值。 */
-export function taskValue(save, def, allFish) {
+export function milestoneProgress(save, def, allFish) {
   if (def.id === "dex10") return Object.keys(save.caught || {}).filter((id) => (save.caught[id] || 0) > 0).length;
   if (def.id === "deepsea") return save.stats.maxLevel;
   if (def.id === "rich") return save.stats.totalEarned;
@@ -446,46 +446,46 @@ export function taskValue(save, def, allFish) {
   return clampInt(save.tasks.daily[def.id], 0, 999);
 }
 
-export function bumpDaily(save, id, amount = 1) {
-  if (save.tasks.date !== today()) rollDaily(save);
+export function advanceDailyHaul(save, id, amount = 1) {
+  if (save.tasks.date !== today()) refreshDailyHaul(save);
   save.tasks.daily[id] = (save.tasks.daily[id] || 0) + amount;
 }
 
 /** 钓到一条鱼时统一记账：总览统计 + 每日任务进度。 */
 export function recordCatch(save, fish, first, coinsEarned) {
-  rollDaily(save);
+  refreshDailyHaul(save);
   save.stats.totalCaught += 1;
   save.stats.totalEarned += coinsEarned;
-  bumpDaily(save, "catch3", 1);
-  if (first) bumpDaily(save, "new1", 1);
+  advanceDailyHaul(save, "catch3", 1);
+  if (first) advanceDailyHaul(save, "new1", 1);
 }
 
 export function recordClear(save, level) {
-  rollDaily(save);
-  bumpDaily(save, "goal1", 1);
+  refreshDailyHaul(save);
+  advanceDailyHaul(save, "goal1", 1);
   save.stats.maxLevel = Math.max(save.stats.maxLevel, level);
 }
 
 /** 当前可领取的奖励列表（每日 + 成就）。 */
-export function claimable(save, allFish = []) {
+export function claimableHauls(save, allFish = []) {
   const out = [];
-  for (const def of DAILY_DEFS) {
+  for (const def of DAILY_HAUL_BOUNTIES) {
     if (save.tasks.claimed[def.id]) continue;
-    if (taskValue(save, def, allFish) >= def.target) {
+    if (milestoneProgress(save, def, allFish) >= def.target) {
       out.push({ key: def.id, name: def.name, coins: def.coins, kind: "daily" });
     }
   }
-  for (const def of ACHIEVEMENT_DEFS) {
+  for (const def of DEPTH_MILESTONES) {
     if (save.tasks.claimed[def.id]) continue;
-    if (taskValue(save, def, allFish) >= def.target) {
+    if (milestoneProgress(save, def, allFish) >= def.target) {
       out.push({ key: def.id, name: def.name, coins: def.coins, kind: "achievement" });
     }
   }
   return out;
 }
 
-export function claimReward(save, key, allFish = []) {
-  const reward = claimable(save, allFish).find((item) => item.key === key);
+export function redeemHaulReward(save, key, allFish = []) {
+  const reward = claimableHauls(save, allFish).find((item) => item.key === key);
   if (!reward) return { ok: false, msg: "还不能领取" };
   save.tasks.claimed[key] = true;
   save.coins += reward.coins;

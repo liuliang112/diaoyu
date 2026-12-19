@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  ACHIEVEMENT_DEFS,
-  DAILY_DEFS,
+  DEPTH_MILESTONES,
+  DAILY_HAUL_BOUNTIES,
   DEX_FRAMES,
   GEAR_DEFS,
   ITEM_DEFS,
@@ -12,8 +12,8 @@ import {
   buyItem,
   buySkin,
   buyTankBg,
-  claimReward,
-  claimable,
+  redeemHaulReward,
+  claimableHauls,
   emptyProgress,
   equipItem,
   equippedSkin,
@@ -22,8 +22,8 @@ import {
   mergeProgress,
   recordCatch,
   recordClear,
-  rollDaily,
-  taskValue,
+  refreshDailyHaul,
+  milestoneProgress,
   unlockedFish,
   useItem,
 } from "../src/progression.js";
@@ -282,20 +282,20 @@ test("每日任务跨天重置，成就只领一次", () => {
   save.tasks.date = "2000-01-01";
   save.tasks.daily.catch3 = 3;
   save.tasks.claimed.catch3 = true;
-  assert.equal(rollDaily(save), true);
+  assert.equal(refreshDailyHaul(save), true);
   assert.deepEqual(save.tasks.daily, {});
   assert.deepEqual(save.tasks.claimed, {});
 
   recordCatch(save, FISH[0], true, 5);
-  assert.equal(taskValue(save, DAILY_DEFS[0], FISH), 1);
+  assert.equal(milestoneProgress(save, DAILY_HAUL_BOUNTIES[0], FISH), 1);
   for (let i = 0; i < 2; i += 1) recordCatch(save, FISH[0], false, 5);
-  assert.equal(taskValue(save, DAILY_DEFS[0], FISH), 3);
-  assert.equal(claimable(save, FISH).some((r) => r.key === "catch3"), true);
+  assert.equal(milestoneProgress(save, DAILY_HAUL_BOUNTIES[0], FISH), 3);
+  assert.equal(claimableHauls(save, FISH).some((r) => r.key === "catch3"), true);
 
   const coins = save.coins;
-  assert.equal(claimReward(save, "catch3", FISH).ok, true);
+  assert.equal(redeemHaulReward(save, "catch3", FISH).ok, true);
   assert.equal(save.coins, coins + 30);
-  assert.equal(claimReward(save, "catch3", FISH).ok, false, "不能重复领");
+  assert.equal(redeemHaulReward(save, "catch3", FISH).ok, false, "不能重复领");
 });
 
 test("钓获与通关会推进成就，解锁数按图鉴统计", () => {
@@ -305,13 +305,13 @@ test("钓获与通关会推进成就，解锁数按图鉴统计", () => {
   assert.equal(save.stats.totalCaught, 20);
   assert.equal(save.stats.totalEarned, 200);
   assert.equal(save.stats.maxLevel, 45);
-  const keys = claimable(save, FISH).map((r) => r.key);
+  const keys = claimableHauls(save, FISH).map((r) => r.key);
   assert.ok(keys.includes("catch20"));
   assert.ok(keys.includes("deepsea"));
   assert.ok(!keys.includes("dex10"), "只钓了一条新鱼，不该解锁 10 种成就");
 
   for (const fish of FISH.slice(0, 10)) save.caught[fish.id] = 1;
-  assert.equal(claimable(save, FISH).some((r) => r.key === "dex10"), true);
+  assert.equal(claimableHauls(save, FISH).some((r) => r.key === "dex10"), true);
   assert.equal(unlockedFish(save, FISH).length, 10);
-  assert.equal(ACHIEVEMENT_DEFS.length, 4);
+  assert.equal(DEPTH_MILESTONES.length, 4);
 });

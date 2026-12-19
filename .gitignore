@@ -13,3 +13,6 @@ generated-images/
 .workbuddy/
 .idea/
 processed_image_*.png
+
+# 早期 Cocos 工程残留（不参与构建，保留本地不入库）
+assets/

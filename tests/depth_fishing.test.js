@@ -193,8 +193,10 @@ test("收线沿原下潜路线倒放镜头：descentCam 跟着钩回到水面", 
   game.reelFromY = 528;
   game.hook = { x: 195, y: 528, angle: 0 };
   game.descentCam = 528 - entryY;
+  game.reelFromCam = game.descentCam;
   game.tug = createTug(tugProfile(FISH[0], 1, {}), () => 0.99);
   game.reelLift = 0;
+  game.reelCamLift = 0;
   game.reelDur = 2;
   game.holding = true;
   game.setReaction = () => {};
@@ -207,8 +209,11 @@ test("收线沿原下潜路线倒放镜头：descentCam 跟着钩回到水面", 
   game.tug.progress = 40;
   game.updateTug(0.016);
   assert.ok(game.descentCam < startCam, `收线中镜头应回退，${startCam} → ${game.descentCam}`);
-  assert.ok(Math.abs(game.descentCam - (game.hook.y - entryY)) < 1e-6,
-    "descentCam 始终由钩的真实深度反推，不冻结在目标层");
+  // 镜头按单调 camLift 沿原路倒放，不再从会被挣扎回跳拖累的瞬时 hook.y 反推。
+  assert.ok(game.reelCamLift >= 0 && game.descentCam <= startCam,
+    "descentCam 沿原路单向退回浅水，不被挣扎进度回跳拽回去");
+  assert.ok(Math.abs(game.descentCam - game.reelFromCam * (1 - game.reelCamLift)) < 1e-6,
+    "descentCam 由咬钩时的镜头快照 × 单调上浮比例计算");
   // 生物上升跟随进度：进度持续推进到 100%，镜头才回到浅水起点。
   // 若进度停在 40%（旧版按 reelT 独立走），镜头会先回到水面，正是用户看到的错位。
   // 交给真实的 stepTug 推进进度（不再手动灌 progress），验证鱼随进度自然到水面。
@@ -217,6 +222,52 @@ test("收线沿原下潜路线倒放镜头：descentCam 跟着钩回到水面", 
     game.updateTug(0.016);
   }
   assert.ok(game.descentCam < 10, `进度拉满时镜头回到浅水起点，实际 ${game.descentCam.toFixed(2)}`);
+});
+
+test("挣扎扣进度不把背景鱼群拽回去：镜头只单向退回浅水", () => {
+  const game = dropGame();
+  game.view = "under";
+  game.phase = "tug";
+  game.hooked = FISH[0];
+  game.reelFromY = 600;
+  game.hook = { x: 195, y: 600, angle: 0 };
+  game.descentCam = 460;
+  game.reelFromCam = 460;
+  game.tug = createTug(tugProfile(FISH[0], 1, {}), () => 1);
+  game.reelLift = 0;
+  game.reelCamLift = 0;
+  game.reelDur = 2;
+  game.holding = true;
+  game.setReaction = () => {};
+  game.tugHint = "";
+  game.descentMotes = [];
+
+  // 屏幕坐标 = 世界 y - descentCam*FISH_PARALLAX（源码视差系数固定为 2）。
+  const background = { y: 700, layerCompensated: true };
+  const screenY = () => background.y - game.descentCam * 2;
+  const cam = [game.descentCam];
+  const fishScreenY = [screenY()];
+  const hookY = [game.hook.y];
+  // 反复挣扎：进度被扣回 30% / 48%，再继续推进。
+  for (const p of [0.15, 0.3, 0.45, 0.30, 0.62, 0.48, 0.85]) {
+    // 每段 20 帧 × 0.05s，足以让限速后的 reelLift 真正追上目标进度再回跳。
+    for (let i = 0; i < 20; i += 1) {
+      game.tug.result = null;
+      game.tug.progress = p * 100;
+      game.updateTug(0.05);
+      cam.push(game.descentCam);
+      fishScreenY.push(screenY());
+      hookY.push(game.hook.y);
+    }
+  }
+  for (let i = 1; i < cam.length; i += 1) {
+    assert.ok(cam[i] <= cam[i - 1] + 1e-6,
+      `第 ${i} 帧镜头被挣扎回跳拽回深水：${cam[i - 1].toFixed(2)} → ${cam[i].toFixed(2)}`);
+    assert.ok(fishScreenY[i] >= fishScreenY[i - 1] - 1e-6,
+      `第 ${i} 帧背景鱼回弹抖动：${fishScreenY[i - 1].toFixed(2)} → ${fishScreenY[i].toFixed(2)}`);
+  }
+  assert.ok(hookY.some((y, i) => i > 0 && y > hookY[i - 1] + 0.01),
+    "钩上的鱼仍随进度回跳缓慢下沉，挣扎感必须保留");
 });
 
 test("空钩收线镜头回落时长与下潜相称：鱼群不会整群瞬移", () => {

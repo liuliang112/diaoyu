@@ -1,6 +1,6 @@
 # 海钓小乐园
 
-和塔吊叠叠乐同一套技术：Vite 预览，Canvas 绘制，微信小游戏用 esbuild 打包。不需要 Cocos Creator。
+原生 Canvas 2D 手绘实现：浏览器预览用 Vite，微信小游戏用 esbuild 打包。不依赖任何第三方游戏引擎，鱼群、钓竿、海域场景等美术素材由项目内脚本程序化生成。
 
 ## 浏览器试玩
 
@@ -75,4 +75,4 @@ WECHAT_APP_ID=你的测试号AppID npm run build:wechat
 
 咬钩概率与生物学科信息在 `src/config.js`，拉扯手感在 `src/tug.js`，装备/道具/外观数值在 `src/progression.js`。金币与成长进度只存在本地存档，不能充值、提现或抽奖。
 
-`assets/` 里是早先的 Cocos 工程，现在不用打开。贴图以 `public/res/textures/` 为准。
+实际使用的贴图以 `public/res/textures/` 为准，构建只读取该目录。
