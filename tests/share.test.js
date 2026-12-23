@@ -7,7 +7,8 @@ import { shareTitle, drawShareCard, SHARE_W, SHARE_H } from "../src/share.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const gameSrc = fs.readFileSync(path.join(ROOT, "src/game.js"), "utf8");
-const platformSrc = fs.readFileSync(path.join(ROOT, "src/platform.js"), "utf8");
+const libShareSrc = fs.readFileSync(path.join(ROOT, "vendor/wx-canvas-kit/src/share.js"), "utf8");
+const libCanvasSrc = fs.readFileSync(path.join(ROOT, "vendor/wx-canvas-kit/src/canvas.js"), "utf8");
 
 test("分享标题按稀有度分档，稀有以上带炫耀词", () => {
   const myth = shareTitle({ name: "深渊巨妖", tier: "myth" });
@@ -35,9 +36,9 @@ test("成功弹窗与通关弹窗都接入分享按钮，且点击走分享处�
 });
 
 test("平台层封装微信/系统/复制三端分享，且分享图可导出", () => {
-  assert.ok(platformSrc.includes("wx.shareAppMessage"), "微信端用 shareAppMessage");
-  assert.ok(platformSrc.includes("navigator.share"), "Web 端用系统分享");
-  assert.ok(platformSrc.includes('execCommand?.("copy")'), "无系统分享时复制链接兜底");
-  assert.ok(platformSrc.includes("wx.canvasToTempFilePath"), "微信端导出分享图为临时文件");
-  assert.ok(platformSrc.includes("canvas.toDataURL"), "Web 端导出 dataURL");
+  assert.ok(libShareSrc.includes("wx.shareAppMessage"), "微信端用 shareAppMessage");
+  assert.ok(libShareSrc.includes("navigator.share"), "Web 端用系统分享");
+  assert.ok(libShareSrc.includes('execCommand?.("copy")'), "无系统分享时复制链接兜底");
+  assert.ok(libCanvasSrc.includes("wx.canvasToTempFilePath"), "微信端导出分享图为临时文件");
+  assert.ok(libCanvasSrc.includes("canvas.toDataURL"), "Web 端导出 dataURL");
 });

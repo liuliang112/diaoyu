@@ -1,4 +1,4 @@
-import { primeAudio } from "../src/audio.js";
+import { primeAudio } from "../src/sound.js";
 import { FishingGame } from "../src/game.js";
 
 const canvas = document.querySelector("#game");

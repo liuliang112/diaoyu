@@ -5,7 +5,7 @@
  * 贴图放在 res 分包里（主包 4MB 上限装不下），所以必须先 loadSubpackage
  * 再构造 FishingGame——构造函数里会立刻预加载全部贴图，顺序不能反。
  */
-import { primeAudio } from "./audio.js";
+import { primeAudio } from "./sound.js";
 import { FishingGame } from "./game.js";
 
 const canvas = globalThis.canvas || wx.createCanvas();
@@ -65,7 +65,7 @@ wx.onTouchCancel?.(() => game?.cancelPointer());
 wx.onWindowResize?.(() => game?.resize());
 
 // 右上角菜单"转发"的默认内容：没有钓获图时也给一条能拉新好友的邀请。
-// 注意：active shareAppMessage（钓获弹窗里点分享）由 platform.share 在点击时同步调用，
+// 注意：active shareAppMessage（钓获弹窗里点分享）由 shareContent 在点击时同步调用，
 // 会覆盖这里的内容；两者不冲突。
 try {
   wx.onShareAppMessage?.(() => ({

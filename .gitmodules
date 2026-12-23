@@ -1,0 +1,4 @@
+[submodule "vendor/wx-canvas-kit"]
+	path = vendor/wx-canvas-kit
+	url = https://github.com/liuliang112/wx-canvas-kit.git
+	branch = main

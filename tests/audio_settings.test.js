@@ -35,7 +35,7 @@ test("背景音乐预载后循环播放，重复手势不重播，开关能停�
     pause() { this.pauses += 1; }
   };
   try {
-    const audio = await import(`../src/audio.js?bgm=${Date.now()}`);
+    const audio = await import(`../src/sound.js?bgm=${Date.now()}`);
     await audio.primeAudio();
     const bgm = created.find((clip) => clip.src.endsWith("bgm_sea.mp3"));
     assert.ok(bgm, "预载 bgm_sea.mp3");
@@ -123,7 +123,7 @@ test("微信端只给真实存在的音频建播放器，缺失音效不再刷 n
     },
   };
   try {
-    const audio = await import(`../src/audio.js?wx=${Date.now()}`);
+    const audio = await import(`../src/sound.js?wx=${Date.now()}`);
     await audio.primeAudio();
     assert.equal(created.length, 1, "只给存在的 bgm 建播放器，缺失的 4 个音效一律跳过");
     assert.ok(created[0].src.endsWith("bgm_sea.mp3"), "创建的是背景音乐");
@@ -144,7 +144,7 @@ test("微信端缺少文件探测能力时仍加载 BGM，不因基础库差异�
     },
   };
   try {
-    const audio = await import(`../src/audio.js?wxfallback=${Date.now()}`);
+    const audio = await import(`../src/sound.js?wxfallback=${Date.now()}`);
     await audio.primeAudio();
     assert.equal(created.length, 1, "兜底只加载 BGM");
     assert.ok(created[0].src.endsWith("bgm_sea.mp3"));
@@ -159,6 +159,6 @@ test("背景音乐文件随 Web 与微信分包一起打包", () => {
   assert.ok(fs.statSync(bgm).size < 1048576, "压到 1MB 以内，不挤占微信包额度");
   const build = fs.readFileSync(path.join(ROOT, "scripts", "build-wechat.mjs"), "utf8");
   assert.ok(build.includes('cp("public/res/audio", `${outdir}/res/audio`'), "音频随 res 分包复制");
-  assert.ok(fs.readFileSync(path.join(ROOT, "src", "audio.js"), "utf8").includes('bgm: ["bgm_sea.mp3"]'),
+  assert.ok(fs.readFileSync(path.join(ROOT, "src", "sound.js"), "utf8").includes('bgm: ["bgm_sea.mp3"]'),
     "播放器预载同名文件");
 });

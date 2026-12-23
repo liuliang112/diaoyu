@@ -22,9 +22,13 @@ import {
   unlockedThrough,
 } from "./config.js";
 import { HOOK_DROP_DUR, HOOK_DWELL, DEPTH_LAYERS, backgroundSegments, bandSeaForLayer, depthMeters, depthToY, dropDuration, fishDepthRatio, fishForLayer, fishLayers, layerOfRatio, parseDepth, planDrop } from "./depth.js";
-import { playBite, playClick, playEscape, playSuccess, setBgmEnabled, startBgm } from "./audio.js";
+import { playBite, playClick, playEscape, playSuccess, setBgmEnabled, startBgm } from "./sound.js";
 import { drawShareCard, shareTitle, SHARE_W, SHARE_H } from "./share.js";
-import { platform } from "./platform.js";
+import { readValue, writeValue } from "../vendor/wx-canvas-kit/src/storage.js";
+import { createCanvas, exportCanvasImage } from "../vendor/wx-canvas-kit/src/canvas.js";
+import { shareContent } from "../vendor/wx-canvas-kit/src/share.js";
+import { pulse as hapticPulse } from "../vendor/wx-canvas-kit/src/haptics.js";
+import { roundRectPath as roundRect } from "../vendor/wx-canvas-kit/src/draw.js";
 import { ITEM_ODDS, activeItems, biteOdds, oddsSummary, snapOdds, speciesEffects, speciesOdds, tugEffects } from "./odds.js";
 import { ABOVE_ANCHOR, AQUARIUM_SCENES, CAST_RELEASE, HOME_JUMP_SURFACE_Y, HOOK_EYE, HOOK_TIP, ROD_REST_ANGLE, aboveSceneFrame, anglerForeground, approachTiming, aquariumScenes, aquariumSwimmers, biteCenter, canJump, castHandOffset, castLineSing, clamp as clampLayout, fishingForegroundAlpha as fgAlphaFn, fishingForegroundSlide as fgSlide, fishingForegroundVisible, FISHING_EDGE_FEATHER, grabAnchor, houseboatPlacement, introPose, isDirectionalSwimmer, isDragon, isGrabCreature, isJelly, isMarineSwimmer, isRaySwimmer, isSidewaysCreature, isSoftWagLegend, jellyPulse, jumpCandidates, jumpPose, lookCameraX, lookProjectX, lookVisible, lookWorldDist, lookWorldWidth, mouthAnchor, panoramaFrame, panoramaScroll, reelFishOrientation, rodBend, rodStrain, snapScene, swimArtFacing, swimFlip, swingLineOffset, swimSpec, wrapLookX } from "./presentation.js";
 import { createTug, reclampDipForRate, stepTug, tugProfile } from "./tug.js";
@@ -91,6 +95,9 @@ const FISH_X_SPREAD = 1.0;
 const spreadSlot = (i, n) => (n > 1 ? i / (n - 1) : 0.5);
 const SAVE_KEY = "huanle_haidiao_v1";
 const SCALE = W / 750;
+// 浏览器预览没有 wx.vibrateShort，用 navigator.vibrate 给一个等效时长。
+const VIBRATION_MS = { light: 14, medium: 24, heavy: 40 };
+const vibrate = (kind) => hapticPulse(kind, { browserMs: VIBRATION_MS[kind] });
 // 水下环视的"世界带"宽度：比一屏宽，鱼群分布在整条带上，转头才看得到不同方向的鱼。
 const LOOK_WORLD_W = lookWorldWidth(W);
 
@@ -235,7 +242,7 @@ export class FishingGame {
     this.lastRodTip = null;
     this.sunsetFrame = null;
     this.save = this.loadSave();
-    // 背景音乐跟随存档开关。此时音频还没预载完，audio.js 会记住播放意愿；
+    // 背景音乐跟随存档开关。此时音频还没预载完，sound.js 会记住播放意愿；
     // 浏览器拦下无手势自动播放时，首次点击 pointerDown 再补一次。
     setBgmEnabled(this.save.bgmEnabled !== false);
     this.view = this.save.waterView === "under" ? "under" : "above";
@@ -247,7 +254,7 @@ export class FishingGame {
   }
 
   loadSave() {
-    const raw = platform.load(SAVE_KEY, null);
+    const raw = readValue(SAVE_KEY, null);
     const save = emptySave();
     if (!raw || typeof raw !== "object") return mergeProgress(save, null);
     save.seenLookHint = !!raw.seenLookHint;
@@ -273,7 +280,7 @@ export class FishingGame {
   }
 
   persist() {
-    platform.save(SAVE_KEY, this.save);
+    writeValue(SAVE_KEY, this.save);
   }
 
   /**
@@ -325,7 +332,7 @@ export class FishingGame {
    * 的逻辑坐标绘制，合成时可以 1:1 贴回主画布。只在转视角、需要分段揭示时才用。
    */
   prepareForegroundLayer() {
-    if (!this._fgCanvas) this._fgCanvas = platform.createCanvas();
+    if (!this._fgCanvas) this._fgCanvas = createCanvas();
     const layer = this._fgCanvas;
     const w = this.canvas.width;
     const h = this.canvas.height;
@@ -411,7 +418,7 @@ export class FishingGame {
   }
 
   pointerDown(rawX, rawY) {
-    // 浏览器要求用户手势后才能播声音；这里每次点击补一次，audio.js 内部去重，
+    // 浏览器要求用户手势后才能播声音；这里每次点击补一次，sound.js 内部去重，
     // 已经播放时不会把音乐从头重来。
     if (this.save?.bgmEnabled !== false) startBgm();
     const point = this.toLogical(rawX, rawY);
@@ -1699,7 +1706,7 @@ export class FishingGame {
     this.ripple = { x: this.hook.x, y: this.hook.y, age: 0 };
     this.setReaction("surprise", "有鱼咬钩！", 1.5);
     playBite();
-    platform.vibrate("heavy");
+    vibrate("heavy");
   }
 
   updateBite(dt) {
@@ -1707,7 +1714,7 @@ export class FishingGame {
     if (this.hook) this.hook.angle = Math.sin(this.time * 28) * 0.18;
     if (this.biteT > 0) return;
     playEscape();
-    platform.vibrate("light");
+    vibrate("light");
     // 同一件事（鱼跑了）只用一个提示：角色头顶气泡说清楚结果，不再叠一条红色横幅。
     this.setReaction("sad", "鱼溜走了…别灰心，下一条！", 2.8);
     this.beginReelBack();
@@ -1834,7 +1841,7 @@ export class FishingGame {
     }
     if (this.tug.result) {
       playEscape();
-      platform.vibrate("light");
+      vibrate("light");
       const unhooked = this.tug.result === "unhook";
       // 同样只保留气泡一个提示，文案里直接说明是脱钩还是松太久。
       this.setReaction("sad", unhooked ? "脱钩了…别灰心，下一条！" : "松太久鱼跑了…下一条！", 2.8);
@@ -1867,7 +1874,7 @@ export class FishingGame {
     // 断竿时鱼竿本体进入"折断"状态，直到弹窗关闭后复位；断线不折竿。
     if (risk.part === "rod") this.rodBroken = true;
     playEscape();
-    platform.vibrate("heavy");
+    vibrate("heavy");
     this.flash = Math.max(this.flash, 0.22);
     this.shake = Math.max(this.shake, 0.32);
     this.setReaction("sad", `${risk.partName}断了…别灰心，升级装备再来！`, 2.8);
@@ -1914,7 +1921,7 @@ export class FishingGame {
     this.holding = false;
     this.setReaction("happy", "哇！上鱼啦！", 2.6);
     playSuccess();
-    platform.vibrate("medium");
+    vibrate("medium");
   }
 
   updateLanding(dt) {
@@ -3197,7 +3204,7 @@ export class FishingGame {
    */
   prepareShare(fish) {
     try {
-      const canvas = this._shareCanvas || (this._shareCanvas = platform.createCanvas());
+      const canvas = this._shareCanvas || (this._shareCanvas = createCanvas());
       canvas.width = SHARE_W;
       canvas.height = SHARE_H;
       const ctx = canvas.getContext("2d");
@@ -3206,7 +3213,7 @@ export class FishingGame {
       drawShareCard(ctx, fish, art, seaName);
       this._shareTitle = shareTitle(fish);
       this._shareReady = false;
-      platform.canvasToImage(canvas).then((url) => {
+      exportCanvasImage(canvas).then((url) => {
         this._shareImageUrl = url;
         this._shareReady = true;
       });
@@ -3220,7 +3227,7 @@ export class FishingGame {
   /** 点击"分享给好友"：同步发起分享，Web 端已有 dataURL 可一并带图。 */
   shareCatch() {
     const title = this._shareTitle || shareTitle(this.popup?.fish || {});
-    const kind = platform.share({
+    const kind = shareContent({
       title,
       imageUrl: this._shareImageUrl || "",
       query: "from=catch",
@@ -7892,7 +7899,7 @@ export class FishingGame {
     // 断竿/脱钩的全屏震动不再施加到整个水下场景：过去这里 translate(kick,0)
     // 把背景全景、气泡、所有背景鱼和咬钩鱼一起水平晃 ±7px，用户看到"鱼挣扎时
     // 背景生物跟着一起抖"，非常假。断竿反馈由 flash 白闪、snapFx 断口回弹、
-    // platform.vibrate 和收线轨道抖动承担；水下世界本身必须保持稳定。
+    // vibrate 和收线轨道抖动承担；水下世界本身必须保持稳定。
     ctx.save();
     if (this.view === "above") {
       this.safeDraw(() => this.drawAboveWater());
@@ -13066,17 +13073,6 @@ function shopOffer(id, save) {
     return { title: `解锁「${def.name}」背景`, detail: "鱼缸背景，可随时切换", cost: def.cost, kind: "tankbg" };
   }
   return null;
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
-  ctx.closePath();
 }
 
 function nowMs() {
