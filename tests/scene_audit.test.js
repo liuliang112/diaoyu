@@ -81,6 +81,45 @@ test("每种生物的清晰图、剪影图与游动贴图都已登记且文件�
   }
 });
 
+test("两种章鱼（深海章鱼/小飞象章鱼）月牙都已镂空并换新路径，绕开微信旧贴图缓存", async () => {
+  for (const [key, rel] of [
+    ["cre_octopus", "res/textures/creatures/octopus_v2.png"],
+    ["cre_dumbo", "res/textures/creatures/dumbo_v3.png"],
+  ]) {
+    assert.equal(TEXTURE_FILES[key], rel, `${key} 换文件名强制刷新已安装体验版的旧白月牙缓存`);
+    const { data, info } = await sharp(fs.readFileSync(path.join(ROOT, "public", rel)))
+      .raw().toBuffer({ resolveWithObject: true });
+    let cyanOpaque = 0;
+    for (let y = Math.round(info.height * 0.55); y < info.height; y++) {
+      for (let x = 0; x < info.width; x++) {
+        const i = (y * info.width + x) * 4;
+        const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
+        if (a > 200 && r > 140 && g > 170 && b > 175 && g - r > 15) cyanOpaque++;
+      }
+    }
+    assert.equal(cyanOpaque, 0, `${key} 触手卷曲内侧不应残留浅青白色月牙填色`);
+  }
+});
+
+test("银白深渊鱼重画后换新路径，四角透明无白底残留", async () => {
+  assert.equal(TEXTURE_FILES.fish_silver, "res/textures/fish/fish_silver_v2.png",
+    "银白鱼换文件名强制刷新已安装体验版的旧白边缓存");
+  const { data, info } = await sharp(fs.readFileSync(path.join(ROOT, "public", TEXTURE_FILES.fish_silver)))
+    .raw().toBuffer({ resolveWithObject: true });
+  const W = info.width, H = info.height;
+  const alphaAt = (x, y) => data[(y * W + x) * 4 + 3];
+  for (const [x, y] of [[0, 0], [W - 1, 0], [0, H - 1], [W - 1, H - 1]]) {
+    assert.equal(alphaAt(x, y), 0, `银白鱼四角应透明，(${x},${y}) 仍有白底`);
+  }
+});
+
+test("图鉴未解锁剪影与新清晰图配套，dumbo 不再与 octopus 撞脸", () => {
+  assert.equal(TEXTURE_FILES.dumbo_blur, "res/textures/creatures/dumbo_blur_v3.png");
+  assert.equal(TEXTURE_FILES.silver_blur, "res/textures/fish/silver_blur_v2.png");
+  assert.notEqual(TEXTURE_FILES.dumbo_blur, TEXTURE_FILES.octopus_blur,
+    "未解锁剪影也不能把小飞象章鱼和深海章鱼画成同一只");
+});
+
 test("斜向/盘绕原画都改用水平舒展的水下贴图，游动朝向与贴图一致", () => {
   for (const id of ["dolphin", "whaleshark", "orca", "humpback", "ray", "deepray",
     "leviathan", "tidewraith", "dragongreen", "dragoncandle", "dragonstar", "turtle"]) {

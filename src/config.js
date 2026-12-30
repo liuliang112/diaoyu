@@ -376,6 +376,18 @@ for (const fish of FISH) {
     ? `res/textures/creatures/${fish.silKey}.png`
     : `res/textures/fish/${fish.silKey}.png`;
 }
+// 章鱼触手月牙镂空重做后换文件名：微信小游戏会按原路径缓存贴图，
+// 沿用旧路径会让已安装的体验版继续显示旧的白月牙，换路径强制刷新。
+// octopus（暮光深海的深海章鱼）与 dumbo（幽暗海沟的小飞象章鱼）是两张独立原画，
+// 外形几乎一样，必须分别镂空、分别换路径，漏掉一张就会出现"某个海域没扣干净"。
+TEXTURE_FILES.cre_octopus = "res/textures/creatures/octopus_v2.png";
+// dumbo（小飞象章鱼）重画成带耳状鳍的独立形象，与深海章鱼区分开，换新路径绕缓存。
+TEXTURE_FILES.cre_dumbo = "res/textures/creatures/dumbo_v3.png";
+// 银白深渊鱼重画成无鳞片、无白边的半透明深渊狮子鱼，换新路径绕缓存。
+TEXTURE_FILES.fish_silver = "res/textures/fish/fish_silver_v2.png";
+// 图鉴未解锁剪影同步重做，与新清晰图轮廓一致（否则 dumbo 未解锁还显示旧章鱼剪影）。
+TEXTURE_FILES.dumbo_blur = "res/textures/creatures/dumbo_blur_v3.png";
+TEXTURE_FILES.silver_blur = "res/textures/fish/silver_blur_v2.png";
 
 // 水下/渔场游动专用的侧视贴图：原图鉴头像是正面/俯视或盘绕姿态，
 // 直接旋转会「竖着游」。这里给乌龟和三条神龙准备水平游动版。
