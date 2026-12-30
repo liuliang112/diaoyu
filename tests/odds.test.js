@@ -128,37 +128,55 @@ test("每种鱼饵都有明确配置，供商店卡片与自动生效链路使�
   assert.equal(ITEM_DEFS.length, 6, "道具页有六种定位不同的鱼饵");
 });
 
-test("六种鱼饵各管一段：红虫快咬、磷虾聚群、肝饵搏稀有、玉米防滑、小鱼搏神话", () => {
-  const redworm = biteOdds(saveWith(), 1, { redworm: true });
-  const shrimp = biteOdds(saveWith(), 1, { shrimp: true });
-  const plain = biteOdds(saveWith(), 1, {});
-  assert.ok(redworm.chance > plain.chance && redworm.waitScale < 1, "红虫主打咬钩提速");
-  assert.equal(shrimp.fishCount, 15, "磷虾把鱼群从 9 条增到 15 条");
-
-  const shrimpSpecies = speciesEffects(saveWith(), { shrimp: true });
-  assert.ok(shrimpSpecies.smallBonus > 0 && shrimpSpecies.midBonus > 0, "磷虾提升小鱼/中型权重");
-  const liverSpecies = speciesEffects(saveWith(), { liver: true });
-  assert.ok(liverSpecies.rareBonus > shrimpSpecies.rareBonus, "肝饵专攻稀有");
-  assert.ok(biteOdds(saveWith(), 1, { liver: true }).chance < plain.chance, "肝饵用慢咬换稀有");
-
-  const locked = tugEffects(saveWith(), { corn: true });
-  assert.equal(locked.escapeResist, ITEM_ODDS.corn.escapeResist, "甜玉米粒只管防滑");
-  assert.ok(locked.catchBoost > tugEffects(saveWith(), {}).catchBoost);
+test("买断钩饵由低到高严格递进：越贵咬钩越快、鱼群越密、高级鱼权重越高", () => {
+  const order = ["redworm", "shrimp", "corn", "liver", "minnow"];
+  const keys = ["bite", "fishAdd", "rareBonus", "legendBonus", "mythBonus", "catchBoost", "escapeResist"];
+  for (const key of keys) {
+    for (let i = 1; i < order.length; i += 1) {
+      const prev = ITEM_ODDS[order[i - 1]][key];
+      const cur = ITEM_ODDS[order[i]][key];
+      assert.ok(cur > prev, `${order[i]} 的 ${key} 高于 ${order[i - 1]}：${prev} → ${cur}`);
+    }
+    assert.ok(ITEM_ODDS[order[0]][key] >= 0, `${key} 不设负加成`);
+  }
+  for (let i = 1; i < order.length; i += 1) {
+    assert.ok(ITEM_ODDS[order[i]].waitScale < ITEM_ODDS[order[i - 1]].waitScale,
+      `${order[i]} 的咬钩等待比 ${order[i - 1]} 更短`);
+  }
+  // 真实生效链路：咬钩率、鱼群、稀有权重、上鱼速度都随价格单调抬升，覆盖全部关卡。
+  const save = saveWith();
+  for (let level = 1; level <= 100; level += 1) {
+    const rows = order.map((id) => ({
+      bite: biteOdds(save, level, { [id]: true }),
+      species: speciesOdds(save, level, { [id]: true }).byTier,
+      catch: catchOdds(save, level, { [id]: true }),
+    }));
+    for (let i = 1; i < rows.length; i += 1) {
+      assert.ok(rows[i].bite.chance > rows[i - 1].bite.chance, `第 ${level} 关咬钩率随饵价递增`);
+      assert.ok(rows[i].bite.fishCount > rows[i - 1].bite.fishCount, `第 ${level} 关鱼群随饵价递增`);
+      for (const tier of ["rare", "legend", "myth"]) {
+        assert.ok(rows[i].species[tier] >= rows[i - 1].species[tier] - 1e-9,
+          `第 ${level} 关 ${tier} 概率随饵价不降`);
+      }
+      const high = (s) => s.rare + s.legend + s.myth;
+      assert.ok(high(rows[i].species) >= high(rows[i - 1].species) - 1e-9,
+        `第 ${level} 关高级鱼合计概率随饵价不降`);
+      assert.ok(rows[i].catch.land > rows[i - 1].catch.land, `第 ${level} 关上鱼速度随饵价递增`);
+    }
+  }
 });
 
-test("精灵小鱼专攻稀有与神话：权重加成全面高于肝饵，仍保留慢咬制衡", () => {
+test("精灵小鱼是顶级全能饵：稀有/传说/神话权重全面领先肝饵，咬钩也更快", () => {
   const minnow = speciesEffects(saveWith(), { minnow: true });
   const liver = speciesEffects(saveWith(), { liver: true });
   assert.ok(minnow.rareBonus > liver.rareBonus, "小鱼稀有加成高于肝饵");
   assert.ok(minnow.legendBonus > liver.legendBonus, "小鱼传说加成高于肝饵");
   assert.ok(minnow.mythBonus > liver.mythBonus, "小鱼神话加成高于肝饵");
-  assert.ok(ITEM_ODDS.minnow.bite < 0, "小鱼用略慢咬钩制衡高强度，不是无代价保底");
-  // 真实进抽鱼函数：小鱼神话权重高于肝饵。
-  const sea = levelDef(1).sea;
+  assert.ok(biteOdds(saveWith(), 1, { minnow: true }).chance
+    > biteOdds(saveWith(), 1, { liver: true }).chance, "小鱼咬钩率高于肝饵，没有慢咬代价");
   const minnowOdds = speciesOdds(saveWith(), 1, { minnow: true });
   const liverOdds = speciesOdds(saveWith(), 1, { liver: true });
-  assert.ok(minnowOdds.byTier.myth >= liverOdds.byTier.myth,
-    `海域 ${sea} 里小鱼神话概率不低于肝饵`);
+  assert.ok(minnowOdds.byTier.myth > liverOdds.byTier.myth, "海域里小鱼神话概率高于肝饵");
 });
 
 test("钩饵买断制高单价、诱鱼剂消耗品低价，均无秒数消耗文案", () => {
@@ -197,18 +215,21 @@ test("五种买断钩饵价格按功效优先级递增，诱鱼剂是消耗品�
   assert.ok(strength("liver") > strength("shrimp"), "稀有专精收益高于聚群");
 });
 
-test("磷虾的小鱼加成真的进抽鱼函数，不是只在概率页显示", () => {
-  assert.ok(fishForSea(levelDef(1).sea).some((f) => f.tier === "small"), "测试海域有小鱼");
-  let plainSmall = 0;
-  let withShrimp = 0;
-  // 浅滩池本就以小鱼为主，+30% 权重的绝对提升有限；6000 次抽样噪声会盖过 2% 阈值，
-  // 放大到 5 万次让这次"加成真的进抽鱼函数"的统计校验稳定，不再随机飘红。
-  for (let i = 0; i < 50000; i += 1) {
-    if (pickFish(1).tier === "small") plainSmall += 1;
-    if (pickFish(1, { smallBonus: ITEM_ODDS.shrimp.smallBonus }).tier === "small") withShrimp += 1;
+test("真实抽鱼函数里越贵的饵越容易出高级鱼，不只是概率页显示", () => {
+  const order = ["redworm", "shrimp", "corn", "liver", "minnow"];
+  const N = 50000;
+  const rates = order.map((id) => {
+    const bonus = speciesEffects(saveWith(), { [id]: true });
+    let high = 0;
+    for (let i = 0; i < N; i += 1) {
+      if (["rare", "legend", "myth"].includes(pickFish(1, bonus).tier)) high += 1;
+    }
+    return high / N;
+  });
+  for (let i = 1; i < rates.length; i += 1) {
+    assert.ok(rates[i] > rates[i - 1],
+      `${order[i]} 实际高级鱼抽中率高于 ${order[i - 1]}：${(rates[i - 1] * 100).toFixed(2)}% → ${(rates[i] * 100).toFixed(2)}%`);
   }
-  assert.ok(withShrimp > plainSmall * 1.02,
-    `小鱼实际抽中率随磷虾提升（${plainSmall} → ${withShrimp}）`);
 });
 
 test("商店写的鱼群加成在水下停钩区同样兑现，不再被写死的 4/6 卡掉", () => {
@@ -255,5 +276,27 @@ test("断竿断线只威胁大体型或高稀有生物，且升级装备能降�
   for (const id of ["rod", "line"]) {
     const def = GEAR_DEFS.find((gear) => gear.id === id);
     assert.match(def.effect(3), /断/);
+  }
+});
+
+test("神话生物概率上调：各海域空钩都在 1% 以上、顶级饵 2.5% 以上，仍比传说稀有", () => {
+  const save = saveWith();
+  let minPlain = 1;
+  let minTop = 1;
+  for (let level = 1; level <= 100; level += 1) {
+    const def = levelDef(level);
+    const plain = speciesOdds(save, level, {}).byTier.myth;
+    const top = speciesOdds(save, level, { minnow: true }).byTier.myth;
+    assert.ok(plain >= 0.01, `第 ${level} 关(${def.seaName})空钩神话概率应≥1%，实际 ${(plain * 100).toFixed(2)}%`);
+    assert.ok(top >= 0.025, `第 ${level} 关顶级饵神话概率应≥2.5%，实际 ${(top * 100).toFixed(2)}%`);
+    minPlain = Math.min(minPlain, plain);
+    minTop = Math.min(minTop, top);
+  }
+  // 单条神话仍比同海域传说更稀有、奖励更高（与 rules.test 同一梯度）。
+  const myths = FISH.filter((f) => f.tier === "myth");
+  const legends = FISH.filter((f) => f.tier === "legend");
+  for (const f of myths) {
+    const seaLegend = legends.find((x) => x.sea === f.sea);
+    if (seaLegend) assert.ok(f.weight < seaLegend.weight, `${f.id} 单条权重仍低于同海域传说`);
   }
 });

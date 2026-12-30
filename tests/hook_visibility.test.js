@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { FishingGame } from "../src/game.js";
+import { FISH } from "../src/config.js";
+import { swimSpec } from "../src/presentation.js";
 
 const noop = () => {};
 
@@ -20,7 +22,7 @@ function recordingCtx() {
   return { ctx, calls };
 }
 
-function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, style = null, aboveSurface = false } = {}) {
+function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, style = null, aboveSurface = false, colorKey = "small_a" } = {}) {
   const game = Object.create(FishingGame.prototype);
   const { ctx, calls } = recordingCtx();
   game.ctx = ctx;
@@ -32,7 +34,7 @@ function drawHook({ tier = null, phase = "bite", grab = null, floatId = null, st
   game.hook = { x: 300, y: 260, angle: 0 };
   game.hookFacing = true;
   game.hookedHeadRight = true;
-  game.hooked = tier ? { tier, colorKey: "small_a", faceRight: true } : null;
+  game.hooked = tier ? { tier, colorKey, faceRight: true } : null;
   game.hookPose = () => ({
     tipX: 250, tipY: 320, grab, spec: style ? { style } : null,
     cx: 250, cy: 320, width: 100, height: 100,
@@ -199,4 +201,65 @@ test("出水鱼头朝上竖直、嘴咬钩：旋转角随上浮平滑到 ±90°�
     assert.ok(Math.abs(a - prev) < halfPi * 0.25, "相邻帧角度无突变");
     prev = a;
   }
+});
+
+test("正面圆脸生物出水正立、藏钩不压脸，鱼线吊在身体上缘", () => {
+  // 用户截图：扇贝吊出水面的一瞬间，J 形钩横压整张笑脸，还被绕嘴侧翻 90°，难截图。
+  // 正面/轴对称生物（扇贝/海星/海胆/蟹/龙虾）贴图本就正立朝前、脸在中央，
+  // 应全程不旋转、不亮相钩，线落到身体上缘中央吊起；侧视鱼行为完全不变。
+  const frontKeys = ["cre_scallop", "cre_starfish", "cre_urchin", "cre_kingcrab", "cre_hermitcrab", "cre_lobster"];
+  for (const key of frontKeys) {
+    const game = Object.create(FishingGame.prototype);
+    game.phase = "landing";
+    game.landing = { t: 1.75, riseDur: 1.0, aboveSurface: true };
+    game.hooked = { tier: "small", colorKey: key };
+    assert.equal(game.hangAngle(), 0, `${key} 出水保持正立，不侧翻`);
+    assert.equal(game.hookHiddenByBite(), true, `${key} 出水仍藏钩，钩不压脸`);
+  }
+  // 藏钩时线落到身体上缘（cx, cy - 0.4h），不是脸中央的钩尖 (250,320)。
+  const surfaced = drawHook({
+    tier: "small", phase: "landing", aboveSurface: true, colorKey: "cre_scallop",
+  });
+  assert.equal(surfaced.hookImages, 0, "扇贝出水不画外露 J 钩");
+  for (const end of surfaced.lineEnds) {
+    assert.deepEqual(end, { x: 250, y: 280 }, "线吊在身体上缘中央，不穿笑脸");
+  }
+  // 侧视鱼仍按原样：出水亮相钩、旋转立起。
+  const side = Object.create(FishingGame.prototype);
+  side.phase = "landing";
+  side.landing = { t: 1.0, riseDur: 1.0, aboveSurface: true };
+  side.hooked = { tier: "small", colorKey: "small_a" };
+  side.hookedHeadRight = true;
+  side.hookFacing = true;
+  assert.equal(side.hookHiddenByBite(), false, "侧视鱼出水仍让钩亮相");
+  assert.ok(Math.abs(side.hangAngle() + Math.PI / 2) < 1e-6, "侧视鱼出水仍竖直立起");
+});
+
+test("本来就正立/竖直的生物（水母、头足、海马、人鱼、正面传说）出水不再侧翻 90°", () => {
+  // 用户反馈"为什么还有生物能垂直 90 度"：此前 hangAngle 只放行正面圆脸 6 种，
+  // 水母/章鱼/乌贼/海马/人鱼/珊瑚女皇/北海巨妖等贴图本就正立或竖直，却被硬转 90° 侧躺。
+  // 现在按绘制风格判定，只有原本水平侧视的风格才立起 90°，其余一律保持正立。
+  const sideStyles = new Set(["fish", "marine", "dragon", "turtle", "ray"]);
+  const seen = new Set();
+  let uprightCount = 0, sideCount = 0;
+  for (const def of FISH) {
+    if (!def.colorKey || seen.has(def.colorKey)) continue;
+    seen.add(def.colorKey);
+    const game = Object.create(FishingGame.prototype);
+    game.phase = "landing";
+    game.landing = { t: 1.0, riseDur: 1.0, aboveSurface: true };
+    game.hooked = def;
+    game.hookedHeadRight = true;
+    game.hookFacing = true;
+    const a = game.hangAngle();
+    if (sideStyles.has(swimSpec(def.colorKey).style)) {
+      assert.ok(Math.abs(Math.abs(a) - Math.PI / 2) < 1e-6,
+        `${def.name}(${def.colorKey}) 水平侧视贴图应立起 90°，实际 ${a}`);
+      sideCount += 1;
+    } else {
+      assert.equal(a, 0, `${def.name}(${def.colorKey}) 本就正立/竖直，出水不该转 90°`);
+      uprightCount += 1;
+    }
+  }
+  assert.ok(uprightCount >= 20 && sideCount >= 45, `覆盖全部生物：正立 ${uprightCount}、侧视立起 ${sideCount}`);
 });

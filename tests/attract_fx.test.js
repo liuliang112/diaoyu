@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { FishingGame } from "../src/game.js";
+import { BAIT_FX, baitFx } from "../src/baitFx.js";
+import { ITEM_DEFS } from "../src/progression.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const noop = () => {};
@@ -72,12 +74,13 @@ test("诱鱼光效始终画在鱼和钩之下，不再糊住咬钩生物", () =>
     "咬钩瞬间诱鱼粉快速收尾");
 });
 
-test("只有诱鱼剂撒粉，其余鱼饵改成钩尖上的实物，不再冒同款粒子", () => {
+test("诱鱼剂撒落粉末、买断钩饵本色辉光：两套特效方向不同，不撞脸", () => {
   const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
   const fx = src.slice(src.indexOf("  drawBaitFx() {"), src.indexOf("  drawPill("));
   assert.ok(fx.includes("this.drawAttractFx()"), "诱鱼剂保留晶莹粉层");
+  assert.ok(fx.includes("this.drawEquippedBaitFx()"), "买断钩饵按档位画本色辉光");
   assert.ok(!fx.includes("ITEM_DEFS") && !fx.includes("ctx.fillStyle = def.color"),
-    "其它鱼饵不再画绕钩粒子，避免看起来跟诱鱼剂一样");
+    "买断钩饵特效走 baitFx 配置，不在 drawBaitFx 内联另一套粒子");
 
   const hook = src.slice(src.indexOf("  drawHookBait(bx, by) {"), src.indexOf("  /** 诱鱼剂特效"));
   assert.ok(hook.includes("ITEM_DEFS.find") && hook.includes("this.save?.equippedBait"),
@@ -170,4 +173,92 @@ test("钩尖实物饵跟着当前装备的买断钩饵切换，过了倒计时�
   g.save = { equippedBait: null, items: {} };
   g.drawHookBait(0, 0);
   assert.deepEqual(drawn, [], "没设默认钩饵时画朴素空饵，不读假饵装备也不画道具图标");
+});
+
+test("买断钩饵特效与价格同序：越贵光晕越亮、流光越密、星芒越多", () => {
+  const order = ["redworm", "shrimp", "corn", "liver", "minnow"];
+  assert.deepEqual(ITEM_DEFS.filter((d) => !d.consumable).map((d) => d.id), order,
+    "特效档位顺序与商店价格顺序一致");
+  for (const key of ["tier", "glow", "radius", "motes"]) {
+    for (let i = 1; i < order.length; i += 1) {
+      assert.ok(BAIT_FX[order[i]][key] > BAIT_FX[order[i - 1]][key],
+        `${key} 随价格严格递增：${BAIT_FX[order[i - 1]][key]} → ${BAIT_FX[order[i]][key]}`);
+    }
+  }
+  for (let i = 1; i < order.length; i += 1) {
+    assert.ok(BAIT_FX[order[i]].stars >= BAIT_FX[order[i - 1]].stars, "星芒数不减");
+    assert.ok(BAIT_FX[order[i]].ring >= BAIT_FX[order[i - 1]].ring, "光弧数不减");
+  }
+  assert.equal(BAIT_FX.minnow.stars, 3, "顶级精灵小鱼有三枚十字星与双光弧");
+  assert.equal(baitFx("attract"), null, "诱鱼剂走独立撒粉特效，不占买断档位");
+});
+
+test("水下钩饵辉光随装备档位增强，咬钩后、诱鱼剂与空钩不画", () => {
+  const arcsOf = (id, extra = {}) => {
+    const g = Object.create(FishingGame.prototype);
+    const { ctx, calls } = recordingCtx();
+    g.ctx = ctx;
+    g.time = 1.3;
+    g.hook = { x: 200, y: 300 };
+    g.hooked = false;
+    g.save = { equippedBait: id, items: id ? { [id]: 1 } : {} };
+    Object.assign(g, extra);
+    g.drawEquippedBaitFx();
+    return calls.arcs;
+  };
+  const counts = ["redworm", "shrimp", "corn", "liver", "minnow"].map((id) => arcsOf(id));
+  for (let i = 1; i < counts.length; i += 1) {
+    assert.ok(counts[i] > counts[i - 1],
+      `高档饵绘制的光晕与流光更多：${counts[i - 1]} → ${counts[i]}`);
+  }
+  assert.equal(arcsOf("minnow", { hooked: true }), 0, "咬钩后收起辉光，不糊住生物");
+  assert.equal(arcsOf("attract"), 0, "诱鱼剂只走撒粉，不画钩尖辉光");
+  assert.equal(arcsOf(null), 0, "空钩不画辉光");
+});
+
+test("商店图标与底衬按档位展示辉光、星芒和 1~5 颗档位光点", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const pad = src.slice(src.indexOf("  shopItemPad("), src.indexOf("  /** 分组标题"));
+  assert.ok(pad.includes("baitFx(def.id)") && pad.includes("fx.tier"),
+    "底衬用档位本色渐变与 1~5 颗档位光点");
+  const icon = src.slice(src.indexOf("  drawItemIcon(def,"), src.indexOf("  drawHookBait(bx, by)"));
+  assert.ok(icon.includes("drawBaitHalo") && icon.includes("drawBaitStar"),
+    "图标按档位画本色辉光与环绕星芒");
+});
+
+test("买断钩饵特效聚在钩尖饵料上，而非钩眼中心，且随朝向镜像", () => {
+  const g = Object.create(FishingGame.prototype);
+  g.hook = { x: 200, y: 300, angle: 0 };
+  g.images = {};
+  g.hookFacing = true;
+  g.time = 1.3;
+  g.hooked = false;
+  g.save = { equippedBait: "minnow", items: { minnow: 1 } };
+  const haloAt = () => {
+    const centers = [];
+    g.ctx = {
+      save: noop, restore: noop, beginPath: noop, fill: noop, stroke: noop,
+      arc: noop, moveTo: noop, lineTo: noop,
+      createRadialGradient: (x0, y0) => { centers.push({ x: x0, y: y0 }); return { addColorStop: noop }; },
+      globalCompositeOperation: "", globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1,
+    };
+    g.drawEquippedBaitFx();
+    return centers[0];
+  };
+  const tip = g.hookBaitPoint();
+  // 钩尖在钩眼左下方（与 drawLineAndHook 的 HOOK_TIP 偏移一致）
+  assert.ok(tip.x < g.hook.x - 10 && tip.y > g.hook.y + 8,
+    `钩尖饵料应在钩眼左下，实际 (${tip.x.toFixed(1)},${tip.y.toFixed(1)})`);
+  const c = haloAt();
+  assert.ok(Math.abs(c.x - tip.x) < 0.5 && Math.abs(c.y - tip.y) < 0.5,
+    `辉光中心应落在钩尖饵料上，实际 ${JSON.stringify(c)} vs ${JSON.stringify(tip)}`);
+  // 镜像后钩尖翻到右下，特效中心同步跟随
+  g.hookFacing = false;
+  const tipFlip = g.hookBaitPoint();
+  assert.ok(tipFlip.x > g.hook.x + 10, "镜像后钩尖饵料翻到钩眼右下");
+  const c2 = haloAt();
+  assert.ok(Math.abs(c2.x - tipFlip.x) < 0.5 && Math.abs(c2.y - tipFlip.y) < 0.5,
+    "镜像后辉光中心同样紧贴饵料，不留在原钩眼处");
+  // 特效半径收紧，不超过 30（不会罩住整条钩）
+  assert.ok(BAIT_FX.minnow.radius <= 30, `顶级饵光晕半径应收紧贴饵，实际 ${BAIT_FX.minnow.radius}`);
 });

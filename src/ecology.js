@@ -101,8 +101,8 @@ export function byTier(pool, tier) {
  */
 export function rollVisitorTier(rng = Math.random) {
   const r = rng();
-  if (r < 0.62) return "rare";
-  if (r < 0.9) return "legend";
+  if (r < 0.48) return "rare";
+  if (r < 0.78) return "legend";
   return "myth";
 }
 
@@ -275,9 +275,9 @@ export const ECOLOGY = {
   shoalLife: [10, 14],       // 给足穿屏时间，但不至于几波叠加占满画面
   shoalPredationChance: 0.72, // 多数鱼群引来捕食者，才有机会看到大鱼吃小鱼
   visitorCooldown: {
-    rare: [26, 40],          // 大稀客明显降频，从"隔十几秒一条"变成偶遇
-    legend: [44, 62],
-    myth: [72, 100],
+    rare: [20, 32],          // 大稀客保持偶遇，但神话不再久到几乎见不到
+    legend: [30, 44],
+    myth: [42, 60],
   },
   predationDur: [2.8, 3.8],  // 一次捕食表演的时长，稍长一点看得清三段
 };

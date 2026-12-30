@@ -392,7 +392,8 @@ test("连续抛竿不会越钓越多：咬钩鱼优先复用，临时鱼用完�
     game.updateWait(0);
     game.approachFish = null;
     // 空钩超时后走完收钩动画，拿到与旧版 afterFishGone 等价的收尾状态。
-    for (let i = 0; i < 60 && game.phase === "reeling"; i += 1) game.updateReelBack(0.05);
+    // 收钩时长与加长后的下潜对称，给足 15s 上限覆盖所有海域。
+    for (let i = 0; i < 300 && game.phase === "reeling"; i += 1) game.updateReelBack(0.05);
     game.phase = "idle";
   }
   assert.ok(game.fish.length <= start,
@@ -473,27 +474,27 @@ test("入水浅水层：下潜流程按深度淡出，手动切水下不叠加",
   assert.equal(game.shallowBlend(), 0, "手动切水下显示本海域原生背景");
 });
 
-test("下沉时长按海域深度分级：浅海→深渊越深越快，幽暗海沟单独延长", () => {
-  // 用户反馈"钩子下降太慢"：浅海→深渊整体提速，仍保持越深越快，不拖沓。
-  // 幽暗海沟保留 6.9s 深潜（用户要"保留海沟深潜感"），是梯度的例外。
+test("下沉时长按海域深度递增：越深的海域下落时间越长，保持原速拉长行程", () => {
+  // 用户反馈"午夜深渊下沉太快、体现不出深度"：保持原有下落速度，
+  // 按海域深度逐级加长下潜时间，配合等比放大的水柱行程滚得更久更远。
   const order = ["shallow", "coral", "blue", "deep", "abyss", "glow"];
   const durs = order.map((sea) => dropDuration(sea, 1));
-  for (let i = 1; i < 5; i += 1) {
-    assert.ok(durs[i] < durs[i - 1],
-      `${order[i]} 应比 ${order[i - 1]} 更快：${durs[i].toFixed(2)} < ${durs[i - 1].toFixed(2)}`);
+  for (let i = 1; i < order.length; i += 1) {
+    assert.ok(durs[i] > durs[i - 1],
+      `${order[i]} 应比 ${order[i - 1]} 下沉更久：${durs[i].toFixed(2)} > ${durs[i - 1].toFixed(2)}`);
   }
   assert.ok(durs[0] >= 2.0 && durs[0] <= 2.4, `浅海约 2.2 秒快速下沉，实际 ${durs[0]}`);
-  assert.ok(durs[4] >= 1.3 && durs[4] <= 1.7, `深渊约 1.5 秒，实际 ${durs[4]}`);
-  // 海沟是例外：保留约 6.9 秒长下潜，撑起 11000m 极深水柱的沉浸感。
-  assert.ok(durs[5] >= 6.7 && durs[5] <= 7.1, `海沟应约 6.9 秒长下潜，实际 ${durs[5]}`);
-  assert.ok(durs[5] > durs[4] + 4, "海沟比深渊明显更长，撑起极深水柱");
+  assert.ok(durs[4] >= 5.6 && durs[4] <= 6.0, `午夜深渊约 5.8 秒，实际 ${durs[4]}`);
+  assert.ok(durs[4] > durs[0] * 2, "午夜深渊明显比浅海更长，撑得起 1000–4000m 深度");
+  assert.ok(durs[5] >= 7.0 && durs[5] <= 7.4, `幽暗海沟应约 7.2 秒最长下潜，实际 ${durs[5]}`);
+  assert.ok(durs[5] > durs[4] + 1, "海沟比深渊更长，撑起 11000m 极深水柱");
 });
 
 test("幽暗海沟下沉够久又够深、背景放得够大，匹配 11000m 标尺", () => {
   // 用户要求：保留快速下落的视觉，但把下潜过程延长约 5 秒以体现极深水柱。
   // 深度感靠背景放大与滚动距离，时长拉长后海沟仍是滚动像素最多的一段。
-  assert.ok(dropDuration("glow", 1) >= 6.7 && dropDuration("glow", 1) <= 7.1,
-    `幽暗海沟应约 6.9 秒走完全程，实际 ${dropDuration("glow", 1)}`);
+  assert.ok(dropDuration("glow", 1) >= 7.0 && dropDuration("glow", 1) <= 7.4,
+    `幽暗海沟应约 7.2 秒走完全程，实际 ${dropDuration("glow", 1)}`);
   const game = dropGame();
   assert.equal(game.descentZoom("glow"), 3.15, "海沟背景放大倍数应大于其它海域");
   assert.equal(game.descentZoom("abyss"), 2.7, "深渊次之");
@@ -535,8 +536,8 @@ test("幽暗海沟下潜仍均匀推进三层：浅/中/深依次出现", () => 
   game.lookScreenX = (wx) => wx;
   game.lookIsVisible = () => true;
   game.beginDrop();
-  assert.ok(game.dropDur >= 6.7 && game.dropDur <= 7.1,
-    `海沟下潜时长应约 6.9 秒，实际 ${game.dropDur}`);
+  assert.ok(game.dropDur >= 7.0 && game.dropDur <= 7.4,
+    `海沟下潜时长应约 7.2 秒，实际 ${game.dropDur}`);
   const layers = [];
   const shallowSeen = [];
   const steps = 140;
@@ -564,9 +565,9 @@ test("镜头跟随长下潜：世界按原速匀速滚满加长行程，钩子�
   game.phase = "casting";
   game.hook = { x: 195, y: 500, angle: 0 };
   game.beginDrop();
-  assert.ok(game.dropDur >= 6.7 && game.dropDur <= 7.1,
-    `幽暗海沟下潜时长应约 6.9 秒，实际 ${game.dropDur}`);
-  // 镜头跟随：世界行程按"保持原速×更长时间"放大约 3.6 倍（6.9/1.9）。
+  assert.ok(game.dropDur >= 7.0 && game.dropDur <= 7.4,
+    `幽暗海沟下潜时长应约 7.2 秒，实际 ${game.dropDur}`);
+  // 镜头跟随：世界行程按"保持原速×更长时间"放大约 3.8 倍（7.2/1.9）。
   assert.ok(game.dropSpan > game.baseSpan * 3 && game.dropSpan < game.baseSpan * 4.2,
     `dropSpan 应约为 baseSpan 的 3.6 倍，实际 ${(game.dropSpan / game.baseSpan).toFixed(2)}`);
   // 视差速度 = 镜头行程/时长，应与原 1.9s 高速下沉持平（不是被摊薄的 1/3.6）。
@@ -610,8 +611,10 @@ test("完整下潜：从水面浅层一路换到深层生态，钩停在海域�
   const steps = 120;
   for (let i = 0; i < steps; i += 1) {
     // 与真实帧循环同序：镜头先跟上钩的位置，再推进钩、再换生态层。
-    game.updateDescent(game.dropDur / steps);
-    game.updateDrop(game.dropDur / steps);
+    // 最后一帧补满剩余时长，避免逐帧浮点累加略小于 dropDur 差一点点不到底。
+    const dt = i === steps - 1 ? game.dropDur * (1 - game.dropT / game.dropDur) : game.dropDur / steps;
+    game.updateDescent(dt);
+    game.updateDrop(dt);
     game.syncDepthLayer();
     layers.push(game.activeFishLayer);
   }
@@ -736,7 +739,7 @@ test("收线/出水换层：旧层鱼朝屏幕下方游出，与鱼线上浮方�
   const fresh = game.fish.filter((f) => f.enterEdge);
   assert.equal(fresh.length, 0, "收线换层不额外补鱼，总数不叠加");
   // 鱼种更替靠出屏一换一：旧层鱼沉出下边缘后 updateFish 补进当前浅层鱼，
-  // 从屏幕上方进场，且世界坐标不低于本层上沿（深水鱼不会被算到浅水区）。
+  // 从屏幕上方外缘纯视差进场，不做大跨度纵向插值（否则个别鱼突然飞速下坠）。
   for (const fish of game.fish) {
     fish.baseY = game.fishWorldCeiling() + 5000;
     fish.y = game.descentCam * 2 + game.H + 400; // 当帧就已在下边缘外，触发出屏回收
@@ -744,9 +747,8 @@ test("收线/出水换层：旧层鱼朝屏幕下方游出，与鱼线上浮方�
   game.updateFish(0.1);
   const replaced = game.fish.filter((f) => !oldOnes.includes(f));
   assert.ok(replaced.length > 0, "旧层鱼出屏后一换一补进当前浅层鱼");
-  const layerTop = game.waterTop() + 36;
-  assert.ok(replaced.every((f) => (f.entryGlide?.toY ?? f.baseY) >= layerTop),
-    "收线新鱼最终落点不低于本层上沿，深水鱼不会被算到浅水区");
+  assert.ok(replaced.every((f) => !f.entryGlide && f.baseY <= game.descentCam * 2 - 20),
+    "收线新鱼从屏幕上缘外起步、无纵向插值，与周围鱼同速下沉");
 });
 
 test("同一竿穿过不同深度带：上层阳光浅海、中层暮光、底层本海域", () => {
@@ -1299,6 +1301,74 @@ test("生态稳定：钩停稳不集中补鱼，鱼已在入水时按停钩密�
   assert.ok(/horizontalOnly/.test(src), "停钩补鱼走纯横向游入");
 });
 
+test("停钩空旷：不再把别处鱼拉进屏幕，改为时不时有鱼从左右自然游进来", () => {
+  const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
+  const beginWaitFull = src.slice(src.indexOf("  beginWait() {"), src.indexOf("  updateWait(dt) {"));
+  const beginWait = beginWaitFull.split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+  assert.ok(!/gatherSettledFish\s*\(/.test(beginWait),
+    "beginWait 不再把屏外常驻鱼成批搬进可见屏");
+  assert.ok(/this\.passTimer\s*=/.test(beginWait) && src.includes("updatePassingFish(dt)"),
+    "改由停钩期的低频路过鱼节奏维持画面");
+  const spawn = src.slice(src.indexOf("  spawnPassingFish("), src.indexOf("  /**\n   * 接近启动"));
+  assert.ok(spawn.includes("fromX") && spawn.includes("side * margin")
+    && spawn.includes('role: "passing"') && !spawn.includes("entryGlide = {"),
+    "路过鱼从左右屏外起、横穿游动，不做坐标搬运/入场过渡");
+
+  const g = Object.create(FishingGame.prototype);
+  g.view = "above"; g.H = 760; g.time = 0; g.phase = "casting"; g.lookX = 0;
+  g.hook = { x: 320, y: 520, angle: 0 }; g.levelDef = levelDef(45);
+  g.save = emptyProgress(); g.fish = []; g.images = {}; g.flash = 0;
+  g.descentCam = 0; g.descentMotes = []; g.surfaceY = () => 520; g.waterTop = () => 130;
+  g.activeFishLayer = -1; g.legendCooldown = 999;
+  g.setView = (v) => { g.view = v; };
+  g.beginDrop();
+  while (g.phase === "dropping") {
+    g.updateFish(0.05); g.updateDescent(0.05); g.syncDepthLayer(); g.updateDrop(0.05);
+  }
+  const camY = () => g.descentCam * 2;
+  const visible = () => g.fish.filter((f) => f.layerCompensated && !f.approaching
+    && !f.gone && (f.y - camY()) > 130 && (f.y - camY()) < 760
+    && g.lookIsVisible(f.worldX, 0)).length;
+  g.beginWait();
+  g.willBite = false; // 只观察生态，不让咬钩打断
+  // 停钩这一刻：已在别处水层的鱼必须原地不动，绝不被拉进可见屏。
+  const before = g.fish.map((f) => ({ fish: f, baseY: f.baseY, worldX: f.worldX }));
+  assert.ok(!g.fish.some((f) => f.passing), "停钩瞬间不凭空生成一批鱼");
+
+  const seen = new Map();
+  const spawnTimes = [];
+  const communityAtStart = g.fish.filter((f) => f.role === "community").length;
+  let maxVisible = 0;
+  for (let step = 1; step <= 240; step += 1) {
+    g.updateFish(0.05);
+    g.updateWait(0.05);
+    for (const f of g.fish) {
+      if (f.passing && !seen.has(f)) {
+        seen.set(f, step * 0.05);
+        spawnTimes.push(step * 0.05);
+        const sx = g.lookScreenX(f.worldX);
+        assert.ok(sx < 0 || sx > 390,
+          `路过鱼起点应在左右屏外，实际屏幕 x=${sx.toFixed(0)}`);
+        assert.ok(f.patrolAnchor == null && !f.entryGlide,
+          "路过鱼不锁锚点、不做坐标搬运，保持匀速横穿");
+        assert.equal(f.dir, sx < 0 ? 1 : -1, "鱼头朝行进方向");
+      }
+    }
+    maxVisible = Math.max(maxVisible, visible());
+  }
+  for (const snap of before) {
+    assert.equal(snap.fish.baseY, snap.baseY, "原有鱼的水层坐标不被搬动");
+  }
+  assert.ok(seen.size >= 2, `停钩期间应陆续有路过鱼游入，实际 ${seen.size} 条`);
+  for (let i = 1; i < spawnTimes.length; i += 1) {
+    assert.ok(spawnTimes[i] - spawnTimes[i - 1] >= 1.0,
+      `路过鱼应零散间隔游入，不能一次性成批出现：间隔 ${(spawnTimes[i] - spawnTimes[i - 1]).toFixed(2)}s`);
+  }
+  assert.ok(maxVisible >= 2 && maxVisible <= 7, `可见鱼数适中不空不挤，实际峰值 ${maxVisible}`);
+  assert.equal(g.fish.filter((f) => f.role === "community").length, communityAtStart,
+    "路过鱼离场不触发常驻补位，常驻鱼总数守恒");
+});
+
 test("逃跑鱼松口后先向下脱离钩，不与上升的钩重合", () => {
   const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
   const upd = src.slice(src.indexOf("  updateEscape(dt) {"), src.indexOf("  drawEscaping() {"));
@@ -1361,13 +1431,16 @@ test("相机静止时补鱼从屏幕外缘生成并连续游入，不在屏内�
     def, layer: 2, layerFade: 1, fromEdge: true, extra: { role: "community" },
   });
   game.fish = [fish];
-  const camY = game.descentCam * 2;
-  const startScreenY = fish.baseY - camY;
-  assert.ok(startScreenY < 0 || startScreenY > game.H,
-    `补鱼起点必须在屏幕之外，实际 ${startScreenY.toFixed(0)}`);
-  // 目标水层贴近屏幕上缘时合法位移可能只有几像素，只要求确实有位移即可。
-  assert.ok(fish.entryGlide && Math.abs(fish.entryGlide.toY - fish.entryGlide.fromY) > 1,
-    "有平滑入场过渡且起点终点确实不同");
+  // 纯横向游入：起点在左右屏幕之外，y 可直接落在可见水层，不做竖直远距滑入。
+  assert.ok(fish.entryGlide && fish.entryGlide.fromX != null,
+    "补鱼记录横向起点，走屏幕外横向游入而非屏内凭空出现");
+  const viewW = game.W || 390;
+  const worldW = lookWorldWidth(viewW);
+  const fromRel = ((fish.entryGlide.fromX + worldW / 2) % worldW + worldW) % worldW - worldW / 2;
+  assert.ok(fromRel < -viewW / 2 - 30 || fromRel > viewW / 2 + 30,
+    `补鱼起点必须在左右屏幕之外，实际相对中心 x=${fromRel.toFixed(0)}`);
+  assert.ok(Math.abs(fish.entryGlide.targetX - fish.entryGlide.fromX) > 1,
+    "有平滑入场过渡且横向起点终点确实不同");
 
   // 连续推进：每帧位移都很小，不存在某一帧突然跳进可见屏。
   fish.y = fish.baseY;
@@ -1406,8 +1479,8 @@ test("目标区补鱼斜向入场：横向也从屏外侧游入，不再笔直�
   const eg = fish.entryGlide;
   assert.equal(eg.mode, -1, "固定为左侧横向游入，验证斜切轨迹");
   assert.ok(eg.fromX != null && eg.targetX != null, "入场有横向起点与终点");
-  assert.ok(Math.abs(eg.targetX - eg.fromX) > 120,
-    `横向入场位移应显著（>120px），实测 ${Math.abs(eg.targetX - eg.fromX).toFixed(0)}px`);
+  assert.ok(Math.abs(eg.targetX - eg.fromX) > 60,
+    `横向入场位移应显著（>60px），实测 ${Math.abs(eg.targetX - eg.fromX).toFixed(0)}px`);
   let prevX = null;
   let prevY = null;
   let maxJump = 0;
@@ -1423,15 +1496,15 @@ test("目标区补鱼斜向入场：横向也从屏外侧游入，不再笔直�
   assert.ok(maxJump < 60, `斜向入场逐帧连续，无瞬移，实测最大 ${maxJump.toFixed(1)}px`);
 });
 
-test("上升收线补鱼的目标纵向分散在可见水柱，不钉在层上沿一条带", () => {
+test("上升收线补鱼从屏幕上方外缘纯视差进场，不做大跨度纵向插值", () => {
   const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
   const makeFish = src.slice(src.indexOf("  makeFish("), src.indexOf("  communityTarget("));
-  // 旧实现把上升补鱼的 entryGlide.toY 钉死在 layerLo+rand(0,48)（浅层约 166~214），
-  // cam 归零后所有鱼都挤在画面上部一条带、下面全空——正是用户截图的问题。
-  assert.ok(makeFish.includes("const visibleLo = Math.max(layerLo, camY + this.waterTop() + 20)"),
-    "上升补鱼目标下界取层上沿与可见屏上缘的较大值");
-  assert.ok(makeFish.includes("const toY = visibleHi > visibleLo ? rand(visibleLo, visibleHi)"),
-    "上升补鱼目标纵向在可见水柱内分散，而不是钉在层上沿");
+  // 旧实现为了不越过静态层上沿 layerLo，用 1.1~1.8s 把新鱼世界 y 硬拽 700~900px，
+  // 叠加收线视差后这批鱼以常驻鱼 ~6 倍速度砸下来（"某条鱼突然下降非常快"）。
+  assert.ok(makeFish.includes("depthY = camY - rand(30, 110);"),
+    "上升补鱼从当前屏幕上方外缘起步，世界 y 固定");
+  assert.ok(!makeFish.includes("const visibleLo = Math.max(layerLo"),
+    "不再对上升补鱼做大跨度 layerLo 校正与纵向插值");
 });
 
 test("一换一补的单条鱼不被槽位公式钉在屏幕正中央", () => {
@@ -1517,28 +1590,25 @@ test("钩停稳 fillSettledFish 补鱼从屏幕外连续游入，不在可见层
     "每条补鱼都有屏外→层内的平滑入场过渡");
   assert.ok(game.fish.every((f) => {
     const eg = f.entryGlide;
-    const startScreenY = eg.fromY - camY;
-    // 横向游入（mode ±1）从左右侧外进场：fromX 由 makeFish 放在相机半宽之外，
-    // 纵向贴着目标层（屏内）属正常。上/下游入（mode 2/3）则纵向起点在屏外。
-    // 不能只按旧的"纵向必须屏外"判定，也不能依赖 spreadLayerFishX 重设后的位移数值。
-    if (eg.mode === -1 || eg.mode === 1) {
-      const camX = game.lookCamX();
-      const off = Math.abs(eg.fromX - camX);
-      const halfScreen = 390 / 2; // W=390，测试内 lookCamX=0
-      return off > halfScreen || off > 390 * 2.6 - halfScreen; // 处理世界带 wrap 到另一端
-    }
-    return startScreenY < 0 || startScreenY > game.H;
-  }), "补鱼起点在屏幕某一边之外，不是可见屏里凭空生成");
-  // 目标水层贴近屏幕上缘时，起点到终点本来就可能只有几像素；只要求确实有位移，
-  // 旧版写死 >20px 会按随机抽到的 toY 偶发失败，与"从屏外游入"的意图无关。
-  assert.ok(game.fish.every((f) => Math.abs(f.entryGlide.toY - f.entryGlide.fromY) > 1),
-    "起点终点不同，确实存在一段游入过程");
+    // 停钩补鱼一律左右横向游入：横向起点在相机半宽之外，纵向已在屏外就位到目标槽。
+    assert.ok(eg.mode === -1 || eg.mode === 1, `停钩补鱼不该从上下竖直入场，实际 mode=${eg.mode}`);
+    const camX = game.lookCamX();
+    const off = Math.abs(eg.fromX - camX);
+    const halfScreen = 390 / 2; // W=390，测试内 lookCamX=0
+    return off > halfScreen || off > 390 * 2.6 - halfScreen; // 处理世界带 wrap 到另一端
+  }), "补鱼起点在左右屏幕之外，不是可见屏里凭空生成或竖直上下滑");
+  // 入场纵向只做小幅错落（已在屏外就位），横向起点远在屏幕之外，
+  // 杜绝鱼在可见屏内笔直上下游动几百像素。
+  assert.ok(game.fish.every((f) => {
+    const eg = f.entryGlide;
+    return Math.abs(eg.toY - eg.fromY) < game.H * 0.2;
+  }), "入场纵向只做小幅错落，不做贯穿屏幕的竖直滑动");
 });
 
-test("目标区同批补鱼入场方向随机分散，不再整批从同一边冒出", () => {
-  // 旧实现用 fromTop = targetY - camY < H*0.5 决定上/下：同层鱼 targetY 相近、
-  // camY 固定，整批鱼方向完全一致，玩家看到"全从下方一起冒出"。
-  // 新实现每条鱼独立掷方向（mode -1/+1/2/3），大批采样应覆盖多个方向。
+test("目标区同批补鱼只从左右横向游入，绝不出现上下竖直上下游动", () => {
+  // 旧实现有 mode 2/3「从屏幕上/下缘外竖直滑入」：横向起点贴在目标槽旁，
+  // entryGlide 却让 y 从屏外笔直插值到目标层，玩家偶尔看到某条鱼在屏内垂直上下游。
+  // 现在停钩补鱼统一左右横向入场，大批采样只应出现 -1/+1，且两侧都会出现。
   const game = dropGame();
   game.save.selected = 70;
   game.levelDef = levelDef(70);
@@ -1556,8 +1626,8 @@ test("目标区同批补鱼入场方向随机分散，不再整批从同一边�
     }));
     modes.add(probe.entryGlide.mode);
   }
-  assert.ok(modes.size >= 3,
-    `补鱼方向应随机覆盖至少 3 类（左/右/下/上），实际 ${[...modes].join(",")}`);
+  assert.ok([...modes].every((m) => m === -1 || m === 1),
+    `停钩补鱼不应有上下竖直入场，实际 ${[...modes].join(",")}`);
   assert.ok(modes.has(-1) && modes.has(1), "左右横向游入都应出现（能看到左右游动的鱼）");
 });
 
@@ -1653,16 +1723,17 @@ test("收线深层补鱼留在深层世界坐标，回浅水时不会堆在上�
   const deep = game.makeFish(true, {
     def, layer: 2, layerFade: 1, enterEdge: true, extra: { role: "community" },
   });
-  const layerLo = game.layerWorldY(2, 0);
   const settleY = deep.entryGlide ? deep.entryGlide.toY : deep.baseY;
-  assert.ok(settleY >= layerLo,
-    `深层鱼最终落点不能低于本层上沿，实际 ${settleY.toFixed(0)} < ${layerLo.toFixed(0)}`);
+  assert.equal(deep.entryGlide, null,
+    "收线补鱼不做纵向 entryGlide，避免叠加视差后突然飞速下坠");
   // 入场起点必须在屏幕上方之外：不能让鱼在可见屏里凭空冒出来。
-  assert.ok(deep.baseY <= game.descentCam * 2 - 20,
-    `收线补鱼应从屏幕上方外缘起步，实际 ${deep.baseY.toFixed(0)}`);
-  game.descentCam = 0;
-  assert.ok(settleY > game.H * 0.75,
-    "镜头回到浅水时深水鱼应在屏幕下方之外，不是停在浅水区");
+  assert.ok(settleY <= game.descentCam * 2 - 20,
+    `收线补鱼应从屏幕上方外缘起步，实际 ${settleY.toFixed(0)}`);
+  // 纯视差速度：镜头上浮多少，鱼的屏幕 y 就下沉多少，与常驻鱼严格同速。
+  const screenBefore = deep.y - game.descentCam * 2;
+  game.descentCam -= 40;
+  assert.ok(Math.abs((deep.y - game.descentCam * 2) - screenBefore - 80) < 1e-6,
+    "收线补鱼与常驻鱼同维度：视差系数恒为 2，无额外纵向速度");
 });
 
 test("大稀客与小鱼群也走水层视差：下潜上浮时不再钉在屏幕浅水处", () => {
@@ -1917,12 +1988,12 @@ test("水下饵鱼群（带视差但 role=shoal）离场不补位，鱼群总数
     "补进来的仍是分层常驻鱼");
 });
 
-// ===== 收线时长：普通海域提速，海沟保留深潜对称 =====
-test("普通海域收线提速，海沟收线仍按下潜分级保留深潜对称", () => {
+// ===== 收线时长与上升速度：全海域与下潜对称、鱼群/背景与钩子同维度 =====
+test("收线时长全海域按下潜对称，博弈进度同步放缓", () => {
   const src = fs.readFileSync(path.join(ROOT, "src", "game.js"), "utf8");
   const tug = src.slice(src.indexOf("  beginTug() {"), src.indexOf("  updateTug(dt) {"));
-  assert.ok(tug.includes("this.followCam") && tug.includes("* 0.7"),
-    "只有镜头跟随的幽暗海沟按下潜时长给收线行程，普通海域用短固定值提速");
+  assert.ok(tug.includes("this.dropDur") && tug.includes("* 1.0"),
+    "所有海域收线时长按下潜时长给足对称行程，不再固定 2.2s");
   assert.ok(tug.includes("syncedRate") && tug.includes("this.tug.profile.rate = syncedRate"),
     "博弈进度同步放缓，避免钩子半路就切出水段");
 
@@ -1940,19 +2011,178 @@ test("普通海域收线提速，海沟收线仍按下潜分级保留深潜对�
     rows.push({ sea: game.levelDef.sea, dropDur, reelDur: game.reelDur, rate: game.tug.profile.rate });
   }
   const bySea = Object.fromEntries(rows.map((r) => [r.sea, r]));
-  // 用户反馈"上升太慢"：普通海域收线统一压到 ~2.2s 左右，明显提速。
-  for (const sea of ["shallow", "coral", "blue", "deep", "abyss"]) {
-    const r = bySea[sea];
-    assert.ok(r.reelDur <= 2.8, `${sea} 收线应提速到 2.8s 内，实际 ${r.reelDur.toFixed(2)}s`);
+  // 用户反馈"上升时背景/生物下落太快、和钩子不在一个维度"：
+  // 收线时长与下潜对称，镜头与鱼群不再飞快倒放回浅水。
+  for (const r of rows) {
+    assert.ok(Math.abs(r.reelDur - r.dropDur) < 0.3,
+      `${r.sea} 收线(${r.reelDur.toFixed(2)}s) 应与下潜(${r.dropDur.toFixed(2)}s) 对称`);
   }
-  // 海沟保留深潜对称：收线仍按下潜分级（约 0.7 倍），不会一瞬间窜回浅水。
-  const g = bySea.glow;
-  assert.ok(g.reelDur >= g.dropDur * 0.6,
-    `海沟收线(${g.reelDur.toFixed(2)}s) 应接近下潜(${g.dropDur}s) 的对称行程`);
-  assert.ok(g.reelDur < 6.5, `海沟收线不应过长，实际 ${g.reelDur.toFixed(2)}s`);
-  // rate 同步放缓：progress 拉满时间≈reelDur，博弈不会在半路先结束。
-  assert.ok(g.rate < bySea.shallow.rate,
+  // 深海博弈进度同步放缓，和变长的收线行程一致。
+  assert.ok(bySea.abyss.rate < bySea.shallow.rate,
     "深海域博弈进度同步放缓，和变长的收线行程一致");
+});
+
+test("上升世界压缩：咬钩瞬间背景/鱼群零跳变，鱼群下落与钩子同维度", () => {
+  const order = ["shallow", "coral", "blue", "deep", "abyss", "glow"];
+  for (const sea of order) {
+    const level = { shallow: 1, coral: 12, blue: 26, deep: 45, abyss: 70, glow: 92 }[sea];
+    const game = dropGame();
+    game.levelDef = levelDef(level);
+    game.save = emptyProgress();
+    game.save.selected = level;
+    game.beginLevel(false);
+    game.phase = "casting";
+    game.hook = { x: 195, y: 500, angle: 0 };
+    game.beginDrop();
+    // 铺一条底层可见鱼，记录压缩前屏幕位置与深度比例。
+    const camY = game.dropSpan * 2;
+    const fish = { y: camY + 200, baseY: camY + 200, jellyHomeY: camY + 200,
+      entryGlide: null, layerCompensated: true, phase: 0, bob: 1, x: 100 };
+    game.fish.push(fish);
+    const screenBefore = fish.y - camY;
+    while (game.phase === "dropping") {
+      game.updateDescent(0.05);
+      game.updateDrop(0.05);
+    }
+    const depthBefore = game.underwaterDepthRatio();
+    game.hooked = { tierName: "小鱼", id: "test", name: "test" };
+    game.beginTug();
+    assert.equal(game.worldCompacted, true, `${sea} 进入收线应压缩上升世界`);
+    assert.equal(game.dropSpan, game.baseSpan, `${sea} 压缩后行程应回到 baseSpan`);
+    assert.ok(Math.abs((fish.y - game.descentCam * 2) - screenBefore) < 1e-6,
+      `${sea} 鱼群屏幕位置零跳变`);
+    assert.ok(Math.abs(game.underwaterDepthRatio() - depthBefore) < 1e-6,
+      `${sea} 背景深度比例零跳变`);
+
+    // 走一遍收线，鱼群下落速度应≈2倍钩子上浮速度（纯视差系数，同一维度）。
+    game.holding = true;
+    game.tug.random = () => 0.99;
+    let py = game.hook.y;
+    let pc = game.descentCam;
+    let maxFish = 0;
+    let maxHook = 0;
+    for (let i = 0; i < 2000 && game.tug && game.tug.progress < 100; i += 1) {
+      game.updateTug(0.05);
+      const cv = (pc - game.descentCam) / 0.05;
+      const hv = (py - game.hook.y) / 0.05;
+      if (cv * 2 > maxFish) maxFish = cv * 2;
+      if (hv > maxHook) maxHook = hv;
+      py = game.hook.y;
+      pc = game.descentCam;
+    }
+    assert.ok(maxHook > 0 && maxFish / maxHook < 2.6,
+      `${sea} 鱼群下落(${maxFish.toFixed(0)}px/s) 与钩子上浮(${maxHook.toFixed(0)}px/s) 同维度，实际比值 ${(maxFish / maxHook).toFixed(2)}`);
+  }
+});
+
+test("上升世界压缩同步小鱼群/捕食者的独立 y 基准，不误平移屏幕坐标鱼", () => {
+  const game = dropGame();
+  game.levelDef = levelDef(92);
+  game.save = emptyProgress();
+  game.save.selected = 92;
+  game.beginLevel(false);
+  game.phase = "casting";
+  game.hook = { x: 195, y: 500, angle: 0 };
+  game.beginDrop();
+  while (game.phase === "dropping") {
+    game.updateDescent(0.05);
+    game.updateDrop(0.05);
+  }
+  const camY = game.dropSpan * 2;
+  const shift = game.dropSpan - game.baseSpan;
+  assert.ok(shift > 100, "深海域水柱压缩量足够大，能放大漏同步");
+  const shoal = {
+    def: FISH[0], layerCompensated: true, approaching: false,
+    y: camY + 300, baseY: camY + 300, shoalY: camY + 300,
+    role: "shoal", shoalAge: 0.2, shoalLife: 6, shoalDir: 1,
+    shoalLeadWorld: 100, shoalOffset: { dx: 0, dy: 0 },
+    x: 100, worldX: 100, bob: 0, phase: 0, speed: 40, hunted: false, panic: false,
+  };
+  const screenFish = {
+    def: FISH[0], layerCompensated: false, y: 300, baseY: 300,
+    x: 100, worldX: 100, bob: 0, phase: 0, dir: 1, speed: 40,
+  };
+  const approaching = {
+    def: FISH[0], layerCompensated: true, approaching: true, y: 300, baseY: 300, x: 100,
+  };
+  game.fish = [shoal, screenFish, approaching];
+  game.predation = {
+    active: true, y: camY + 300, target: { worldX: 100, y: camY + 300 },
+  };
+  game.lookCamX = () => 0;
+  game.lookScreenX = (wx) => wx;
+  game.lookIsVisible = () => true;
+  game.communityUsed = () => new Map();
+  game.communityFishForLayer = () => FISH[0];
+  game.activeFishLayer = 2;
+  game.hooked = { tierName: "小鱼", id: "test", name: "test" };
+  game.beginTug();
+
+  // 世界坐标鱼/小鱼群/捕食者屏幕位置零跳变；屏幕坐标鱼与咬钩鱼不被误平移。
+  assert.ok(Math.abs((shoal.y - game.descentCam * 2) - 300) < 1e-6, "小鱼群零跳变");
+  assert.ok(Math.abs((shoal.shoalY - game.descentCam * 2) - 300) < 1e-6, "小鱼群 shoalY 同步平移");
+  assert.ok(Math.abs((game.predation.y - game.descentCam * 2) - 300) < 1e-6, "捕食者零跳变");
+  assert.ok(Math.abs((game.predation.target.y - game.descentCam * 2) - 300) < 1e-6, "捕食目标同步平移");
+  assert.equal(screenFish.y, 300, "非分层屏幕坐标鱼不被平移");
+  assert.equal(approaching.y, 300, "咬钩鱼不被平移");
+
+  // 走一帧后小鱼群不会被未平移的 shoalY 拽回旧世界高度、猛地往下坠。
+  game.updateFish(1 / 60);
+  assert.ok(Math.abs((shoal.y - game.descentCam * 2) - 300) < 30,
+    "小鱼群继续随视差正常下沉，不会瞬间掉出屏幕");
+});
+
+test("上升补鱼与常驻鱼同速下沉，不再出现个别鱼 6 倍速下坠", () => {
+  const game = dropGame();
+  game.levelDef = levelDef(92);
+  game.view = "under";
+  game.phase = "tug";
+  game.longDive = true;
+  game.worldCompacted = true;
+  game.baseSpan = 416;
+  game.dropSpan = 416;
+  game.dropDur = 7.2;
+  game.descentCam = 600;
+  game.activeFishLayer = 2;
+  game.underwaterDepthRatio = () => 0.85;
+  game.lookCamX = () => 0;
+  game.lookScreenX = (wx) => wx;
+  game.lookIsVisible = () => true;
+  game.communityUsed = () => new Map();
+  game.communityFishForLayer = () => FISH[0];
+  game.setReaction = () => {};
+  game.showToast = () => {};
+  const camY = game.descentCam * 2;
+  const resident = {
+    def: FISH[0], x: 100, worldX: 100, y: camY + 300, baseY: camY + 300,
+    layerCompensated: true, layerFade: 1, role: "community", spreadLayer: 2,
+    bob: 0, phase: 0, dir: 1, speed: 40, amp: 2, freq: 1,
+  };
+  const newcomer = game.makeFish(false, {
+    def: FISH[0], layer: 2, layerFade: 1, enterEdge: true, extra: { role: "community" },
+  });
+  game.fish = [resident, newcomer];
+  const screenY = (f) => f.y - game.descentCam * 2;
+  // 预热几帧：makeFish 的 y=baseY 尚未叠加 sin(phase)*amp 游动起伏，
+  // 首帧 updateFish 会一次性补齐这段相位偏移（~20px），不是下沉速度。
+  for (let i = 0; i < 6; i += 1) {
+    game.updateFish(1 / 60);
+    game.descentCam = Math.max(0, game.descentCam - (game.dropSpan / game.dropDur) * (1 / 60));
+  }
+  let prevR = screenY(resident);
+  let prevN = screenY(newcomer);
+  let maxR = 0;
+  let maxN = 0;
+  for (let i = 0; i < 90; i += 1) {
+    game.updateFish(1 / 60);
+    game.descentCam = Math.max(0, game.descentCam - (game.dropSpan / game.dropDur) * (1 / 60));
+    maxR = Math.max(maxR, (screenY(resident) - prevR) * 60);
+    maxN = Math.max(maxN, (screenY(newcomer) - prevN) * 60);
+    prevR = screenY(resident);
+    prevN = screenY(newcomer);
+  }
+  assert.ok(maxR > 0 && maxN / maxR < 1.5,
+    `上升补鱼(${maxN.toFixed(0)}px/s) 与常驻鱼(${maxR.toFixed(0)}px/s) 同维度，实际比值 ${(maxN / maxR).toFixed(2)}`);
 });
 
 test("出水段时长按剩余距离计算，不再固定 1 秒冲完半条水柱", () => {

@@ -868,7 +868,12 @@ test("商店三页统一为单面板分组布局：概率 Logo 放在说明行�
   assert.ok(!shop.includes('id: "odds"'), "概率页签已移除");
   assert.ok(shop.includes('const hints = {'), "每页共用固定说明行");
   assert.ok(shop.includes('gear: "升级加数值；换配色请到「外观」页"'), "鱼具说明文案保留");
-  assert.ok(shop.includes('item: "钩饵永久拥有可切换；诱鱼剂按个买、局内撒"'), "鱼饵说明区分买断钩饵与消耗品诱鱼剂");
+  assert.ok(shop.includes('item: "钩饵越贵钓率越高、高级鱼越多；诱鱼剂局内撒"'), "鱼饵说明点出越贵越强并区分诱鱼剂");
+  const itemPage = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
+  assert.ok(itemPage.includes("钩饵 · 由低到高") && itemPage.includes("越贵钓率越高、高级鱼越多"),
+    "商店鱼饵页分组展示低级到高级的递进说明");
+  assert.ok(itemPage.includes("消耗品") && itemPage.includes("!def.consumable"),
+    "买断钩饵与消耗品诱鱼剂分开列出");
   assert.ok(!shop.includes("买好后从海面左侧鱼饵栏释放"), "不再指向已经删掉的五饵栏");
   assert.ok(shop.includes("this.shopOddsLogo(logoX, viewY, logoW, 24, this.shopOddsOpen)"),
     "概率 Logo 落在说明行最右侧");
@@ -1013,9 +1018,9 @@ test("商店钩饵图标复用钩上实物，五枚共用统一底衬不再单�
     "使用中仅用极淡薄荷底+描边做轻量反馈，主状态交给右侧文字");
 
   const shop = src.slice(src.indexOf("  drawShopItems("), src.indexOf("  drawOddsBubble(y,"));
-  assert.ok(shop.includes("this.shopItemPad(x + 42, ry + 38, equipped)")
+  assert.ok(shop.includes("this.shopItemPad(x + 42, ry + 38, equipped, def)")
     && shop.indexOf("this.shopItemPad") < shop.indexOf("this.drawItemIcon"),
-    "每枚图标先画统一底衬再画图标，覆盖全部商品而非只有使用中");
+    "每枚图标先画带档位光点的底衬再画图标，覆盖全部商品而非只有使用中");
   assert.ok(shop.includes("this.drawItemIcon(def, x + 42, ry + 38, 34, equipped)"),
     "商店把使用中状态传给图标");
 });

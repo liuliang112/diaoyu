@@ -548,7 +548,8 @@ test("传说/神话嘴锚点按贴图实测，人鱼不会和钩尖离得很远"
   assert.deepEqual(mouthAnchor("cre_mermaid"), { x: 0.70, y: 0.33 });
   // 水平重画后嘴锚点跟到真正的吻部，不再落在盘绕贴图的身体中段。
   assert.deepEqual(mouthAnchor("cre_tidewraith"), { x: 0.92, y: 0.43 });
-  assert.deepEqual(mouthAnchor("cre_leviathan"), { x: 0.94, y: 0.34 });
+  assert.deepEqual(mouthAnchor("cre_leviathan"), { x: 0.93, y: 0.26 });
+  assert.ok(mouthAnchor("cre_leviathan").y < 0.30, "利维坦嘴锚点在嘴角而非下巴/喉部，线头不会往下扎");
   assert.deepEqual(mouthAnchor("cre_humpback"), { x: 0.07, y: 0.42 });
   assert.deepEqual(mouthAnchor("cre_orca"), { x: 0.94, y: 0.52 });
   // 侧视瑞兽/神鱼的嘴在右下，不能沿用通用 0.42 中线：

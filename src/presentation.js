@@ -599,6 +599,19 @@ export function isGrabCreature(colorKey = "") {
   return GRAB_LEGENDS.has(colorKey.replace(/^cre_/, ""));
 }
 
+/**
+ * 正面/轴对称、没有抓钩肢体的生物（扇贝、海星、海胆、帝王蟹、寄居蟹、龙虾）。
+ * 贴图本身正立朝前、脸在身体中央：出水不能像侧视鱼那样绕嘴旋转 90° 侧翻，
+ * 钩尖也不该落在脸中央再加一枚 J 形钩横压整张脸（玩家截图会挡住笑脸）。
+ * 这类出水保持正立、钩藏在身后，鱼线落到壳/身体上缘，读作"线吊着它"。
+ */
+const FACE_FRONT_HANG = new Set([
+  "starfish", "scallop", "urchin", "kingcrab", "hermitcrab", "lobster",
+]);
+export function isFrontFaceCreature(colorKey = "") {
+  return FACE_FRONT_HANG.has(String(colorKey || "").replace(/^cre_/, ""));
+}
+
 /** 抓钩时手臂根部与身体留白，缺失时返回 null。 */
 export function grabAnchor(colorKey = "") {
   const id = colorKey.replace(/^cre_/, "");
@@ -747,8 +760,9 @@ const CREATURE_MOUTHS = {
   // 烛龙：张嘴，咬合点在上下颚牙龈之间，实测最右牙区 y≈0.45；旧值 y=0.32 偏高到鼻梁。
   dragoncandle: { x: 0.95, y: 0.44 },
   dragonstar: { x: 0.93, y: 0.42 },
-  // 利维坦/潮汐海妖已重画成水平舒展版，嘴锚点移到真正的前端吻部。
-  leviathan: { x: 0.94, y: 0.34 },
+  // 利维坦水平舒展版：白色微笑嘴角(咬合点)在 (0.93,0.26)，吻尖在 (0.97,0.21)。
+  // 旧值 y=0.34 落在下巴/喉部，钩尖与线末端被顶到嘴下方约 20px，看起来像"线头朝下"。
+  leviathan: { x: 0.93, y: 0.26 },
   dragonwhale: { x: 0.93, y: 0.45 },
   tidewraith: { x: 0.92, y: 0.43 },
   // 水平游动版贴图：图鉴竖图仍是原画，水下用这些舒展姿态的专用图。

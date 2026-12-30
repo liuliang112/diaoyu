@@ -4,7 +4,8 @@
  * 设计原则：
  * 1. 咬钩、鱼种、收线是三段独立判定，装备与道具各管自己那一段，不互相串味；
  * 2. 概率只做「加权」和「小幅增益」，永不保底必咬、必上鱼；
- * 3. 六种鱼饵各有分工：诱鱼剂综合、红虫快咬、磷虾聚群、肝饵搏稀有、小鱼搏稀有神话、玉米粒防滑；
+ * 3. 五种买断钩饵由低到高严格递进：越贵咬钩越快、鱼群越密、稀有/传说/神话权重越高、上鱼越稳；
+ *    诱鱼剂是限时消耗品，可叠加当前钩饵做短时爆发；
  * 4. 所有数字都能在商店「概率」页看到，避免玩家靠猜。
  */
 import { BODY_SIZES, TIER_RANK, effectiveWeight, fishForSea, levelDef } from "./config.js";
@@ -30,28 +31,45 @@ const bait = (overrides) => ({
   ...overrides,
 });
 
-/** 鱼饵在这三段判定里的明确作用。 */
+/**
+ * 鱼饵在三段判定里的真实作用。买断钩饵按价格从低到高，咬钩/等待/鱼群/
+ * 稀有权重/上鱼防滑逐档严格递增，不存在"变慢换稀有"或"只加某一项"的取舍；
+ * 诱鱼剂是局内限时消耗品，可与当前装备的钩饵叠加。
+ */
 export const ITEM_ODDS = {
   attract: bait({
     duration: 20, bite: 0.3, waitScale: 0.55, fishAdd: 5,
     rareBonus: 0.26, catchBoost: 0.3, escapeResist: 0.22,
   }),
+  // 300 · 入门：小幅提速，开始带一点稀有倾向。
   redworm: bait({
-    duration: 18, bite: 0.22, waitScale: 0.68, fishAdd: 2, catchBoost: 0.08,
+    duration: 18, bite: 0.1, waitScale: 0.84, fishAdd: 1,
+    rareBonus: 0.05, legendBonus: 0.01, mythBonus: 0.01,
+    catchBoost: 0.06, escapeResist: 0.05,
   }),
+  // 500 · 进阶：鱼群更密、咬钩更稳，稀有与高级鱼同步抬升。
   shrimp: bait({
-    duration: 20, bite: 0.12, fishAdd: 6, smallBonus: 0.3, midBonus: 0.3,
+    duration: 20, bite: 0.14, waitScale: 0.78, fishAdd: 4,
+    rareBonus: 0.14, legendBonus: 0.05, mythBonus: 0.04,
+    catchBoost: 0.12, escapeResist: 0.1,
   }),
-  liver: bait({
-    duration: 18, bite: -0.08, rareBonus: 0.38, legendBonus: 0.12, mythBonus: 0.12, catchBoost: 0.18,
-  }),
-  // 精灵小鱼：顶级稀有专精，稀有/传说/神话权重全面高于肝饵，咬钩略慢作为制衡。
-  minnow: bait({
-    duration: 20, bite: -0.05, rareBonus: 0.55, legendBonus: 0.32, mythBonus: 0.42, catchBoost: 0.22,
-  }),
-  // 甜玉米粒：接替原锁钩饵的定位——挂钩牢、不易脱钩，纯收线端加成。
+  // 700 · 中坚：挂钩更牢，稀有/传说权重明显拉开。
   corn: bait({
-    duration: 20, catchBoost: 0.38, escapeResist: 0.32,
+    duration: 20, bite: 0.18, waitScale: 0.72, fishAdd: 5,
+    rareBonus: 0.24, legendBonus: 0.1, mythBonus: 0.08,
+    catchBoost: 0.24, escapeResist: 0.22,
+  }),
+  // 900 · 高阶：咬钩更快，稀有以上大幅加权。
+  liver: bait({
+    duration: 18, bite: 0.22, waitScale: 0.66, fishAdd: 6,
+    rareBonus: 0.4, legendBonus: 0.18, mythBonus: 0.16,
+    catchBoost: 0.3, escapeResist: 0.28,
+  }),
+  // 1200 · 顶级：全维度最强，传说与神话权重全面领先。
+  minnow: bait({
+    duration: 20, bite: 0.26, waitScale: 0.6, fishAdd: 7,
+    rareBonus: 0.62, legendBonus: 0.34, mythBonus: 0.42,
+    catchBoost: 0.38, escapeResist: 0.34,
   }),
 };
 
