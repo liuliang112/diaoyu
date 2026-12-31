@@ -536,7 +536,10 @@ export class FishingGame {
         resolve();
       };
       image.onerror = () => resolve();
-      image.src = globalThis.wx ? TEXTURE_FILES[name] : `/${TEXTURE_FILES[name]}`;
+      // web 端加资源版本戳：浏览器对同名贴图缓存很顽固，硬刷新也可能命中旧图
+      // （如重画后的银白鱼/章鱼）。版本戳变更即强制重新拉取；微信小游戏走本地文件路径，不加查询串。
+      const webVer = "20261231b";
+      image.src = globalThis.wx ? TEXTURE_FILES[name] : `/${TEXTURE_FILES[name]}?v=${webVer}`;
     }))).then(() => {
       this.missing = names.filter((name) => !this.images[name]);
       if (this.missing.length === 0) this.screen = "home";
